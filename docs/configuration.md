@@ -37,7 +37,9 @@ An agent runs in one of two modes (see the [README](../README.md#agent-modes-cen
   `CENTRAL_AGENT_GRPC_URL` (host install: `--central-url`; Helm:
   `leansignal.centralAgentGrpcUrl`). No local stores, tracker, demand filters, or
   control channel; `LEANSIGNAL_ENDPOINT`/`LEANSIGNAL_DATAPLANE_ENDPOINT`/`--tenant`
-  are not used. `--agent-key` and `--agent-name` are still required for both modes.
+  are not used. The host installers still require `--agent-key` and
+  `--agent-name` in both modes; on Kubernetes (Helm chart, `k8s-install.sh`) an
+  edge release needs no agent key.
 
 | Setting | Env var (host) | Helm value | Purpose |
 |---------|----------------|------------|---------|

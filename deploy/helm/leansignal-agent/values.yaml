@@ -43,6 +43,8 @@ leansignal:
   endpoint: ""
   # Disable TLS on the control channel (h2c) - only for in-cluster/testing.
   insecure: false
+  # Required in central mode. Edge mode needs no key (it authenticates to
+  # nothing; the central agent does), so leave both empty there.
   agentKey:
     # Provide the key inline (stored in a generated Secret)...
     value: ""

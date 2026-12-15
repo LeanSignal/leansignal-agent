@@ -6,8 +6,8 @@
 # eu11.leansignal.io):
 #   ./k8s-install.sh --agent-key KEY --agent-name NAME --tenant TENANT
 #
-# EDGE mode (forward OTLP to a central agent; no local VM, no tenant needed):
-#   ./k8s-install.sh --agent-key KEY --agent-name NAME --central-url HOST:PORT
+# EDGE mode (forward OTLP to a central agent; no local VM, tenant or key needed):
+#   ./k8s-install.sh --agent-name NAME --central-url HOST:PORT
 #
 # Advanced: override with --endpoint / --dataplane-endpoint, or --domain.
 set -euo pipefail
@@ -40,22 +40,23 @@ while [ $# -gt 0 ]; do
 done
 
 command -v helm >/dev/null 2>&1 || { echo "helm not found" >&2; exit 1; }
-[ -n "$AGENT_KEY" ] || { echo "--agent-key required" >&2; exit 1; }
 [ -n "$AGENT_NAME" ] || { echo "--agent-name required" >&2; exit 1; }
 
-# EDGE mode: forward OTLP to a central agent; no local VM, no tenant needed.
+# EDGE mode: forward OTLP to a central agent; no local VM, no tenant, and no
+# agent key (it authenticates to nothing - the central agent does).
 if [ -n "$CENTRAL_URL" ]; then MODE=edge; ENABLE_VM=0; else MODE=central; fi
+[ "$MODE" = edge ] || [ -n "$AGENT_KEY" ] || { echo "--agent-key required (or use --central-url for edge mode)" >&2; exit 1; }
 [ "$MODE" = edge ] || [ -n "$TENANT" ] || [ -n "$ENDPOINT" ] || { echo "--tenant required (or --endpoint), or use --central-url for edge mode" >&2; exit 1; }
 
 args=(upgrade --install "$RELEASE" "$CHART"
   --namespace "$NAMESPACE" --create-namespace
-  --set "leansignal.agentKey.value=${AGENT_KEY}"
   --set "leansignal.agentName=${AGENT_NAME}"
   --set "victoria-metrics-single.enabled=$([ "$ENABLE_VM" -eq 1 ] && echo true || echo false)")
 
 if [ "$MODE" = edge ]; then
   args+=(--set "leansignal.mode=edge" --set "leansignal.centralAgentGrpcUrl=${CENTRAL_URL}")
 fi
+[ -n "$AGENT_KEY" ]          && args+=(--set "leansignal.agentKey.value=${AGENT_KEY}")
 # Pass the tenant (chart derives the control + ingest hosts), or explicit overrides.
 [ -n "$TENANT" ]             && args+=(--set "leansignal.tenant=${TENANT}" --set "leansignal.domain=${DOMAIN}")
 [ -n "$ENDPOINT" ]           && args+=(--set "leansignal.endpoint=${ENDPOINT}")

@@ -44,14 +44,13 @@ There is also a convenience wrapper: [`scripts/install/k8s-install.sh`](../scrip
 ## Edge mode (forward to a central agent)
 
 An **edge** agent forwards OTLP to a central agent instead of running the full
-pipeline — no local VM, tracker, demand filter, or control channel, so no tenant
-or dataplane is needed. Set the central agent's OTLP endpoint:
+pipeline — no local VM, tracker, demand filter, or control channel, so no tenant,
+dataplane, or agent key is needed. Set the central agent's OTLP endpoint:
 
 ```bash
 helm upgrade --install leansignal-agent-edge \
   oci://ghcr.io/leansignal/charts/leansignal-agent \
   -n leansignal --create-namespace \
-  --set leansignal.agentKey.value="YOUR_KEY" \
   --set leansignal.agentName="edge-cluster-1" \
   --set leansignal.centralAgentGrpcUrl="central-agent.central-ns.svc:4317"
 ```
@@ -60,7 +59,7 @@ Setting `leansignal.centralAgentGrpcUrl` (or `leansignal.mode=edge`) switches th
 rendered pipeline to the edge forwarder and leaves the bundled VM off. The central
 agent's OTLP Service must be reachable and is unauthenticated by design (keep it
 in-cluster / on a trusted network). The wrapper equivalent is
-`k8s-install.sh --agent-key KEY --agent-name NAME --central-url HOST:PORT`.
+`k8s-install.sh --agent-name NAME --central-url HOST:PORT`.
 
 ## Config persistence & owning the config
 

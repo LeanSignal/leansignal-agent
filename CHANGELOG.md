@@ -27,6 +27,15 @@ All notable changes to this project are documented here. The format is based on
   hand-managed config enables `kubeletstats` options that call the kubelet's
   `/pods` endpoint (`extra_metadata_labels`, the `*_utilization` metrics),
   grant `nodes/proxy` yourself.
+- **Helm chart: edge mode no longer requires an agent key.** An edge release
+  only forwards OTLP to its central agent — no control channel, no tenant
+  ingest — and its config never reads the key, yet the chart rendered the key
+  Secret unconditionally, so `helm install` without one failed with
+  `execution error at (…/secret.yaml:10:16): Set leansignal.agentKey.value or
+  leansignal.agentKey.existingSecret`. In edge mode the Secret and the
+  `LEANSIGNAL_AGENT_KEY` env var are now rendered only if a key is given;
+  central mode still requires one. `k8s-install.sh` accepts `--central-url`
+  without `--agent-key` accordingly. (The host installers are unchanged.)
 
 ## [0.9.0] - 2026-09-10
 ### Changed

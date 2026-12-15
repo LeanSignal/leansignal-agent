@@ -163,11 +163,15 @@ spec:
             # Edge mode only (empty in central mode): the central agent's OTLP endpoint.
             - name: CENTRAL_AGENT_GRPC_URL
               value: {{ .Values.leansignal.centralAgentGrpcUrl | quote }}
+            {{- /* Mirrors secret.yaml: an edge release without a key has no
+                   Secret to reference (its config never reads the key). */}}
+            {{- if or (eq (include "leansignal-agent.mode" .) "central") .Values.leansignal.agentKey.value .Values.leansignal.agentKey.existingSecret }}
             - name: LEANSIGNAL_AGENT_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ include "leansignal-agent.agentKeySecretName" . }}
                   key: {{ .Values.leansignal.agentKey.existingSecretKey | default "agent-key" }}
+            {{- end }}
           livenessProbe:
             httpGet: { path: /, port: health }
             initialDelaySeconds: 10
