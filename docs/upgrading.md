@@ -58,6 +58,22 @@ iwr https://raw.githubusercontent.com/LeanSignal/leansignal-agent/main/scripts/i
 .\upgrade.ps1 -Version v0.2.0 # specific version
 ```
 
+### Remote config write and the service user
+
+Since this release, **editing an agent's config from the LeanSignal app is off
+unless the config sets `remote_config_write: true`**; it used to be on by
+default. An upgrade does not change your config, so an agent whose config never
+set the key stops accepting edits from the app. The upgrade scripts check this
+and warn. To keep editing, pass `--allow-remote-config` (`-AllowRemoteConfig`
+on Windows): the script sets the key before restarting the agent, and restores
+the previous config if the upgrade rolls back.
+
+New Linux installs run every service as the unprivileged `leansignal-agent`
+user. An upgrade leaves an older install running as root and prints how to
+switch: re-run `install.sh`, which keeps the config and data and moves their
+ownership. It is not automatic because a receiver you added may read files only
+root can read, and the upgrade cannot tell.
+
 ### Kubernetes
 Bump the chart's `appVersion` (the agent image) and upgrade — the bundled
 VictoriaMetrics StatefulSet + PVC are untouched:

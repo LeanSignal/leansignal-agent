@@ -5,10 +5,30 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+# Unprivileged service user (created by install.sh). It is in systemd-journal
+# so the journald receivers can read the stores' logs. To collect a file only
+# root can read, grant access to that file (e.g. a group or an ACL) rather
+# than running the agent as root.
+User=leansignal-agent
+Group=leansignal-agent
 EnvironmentFile=/etc/leansignal-agent/agent.env
 ExecStart=/usr/local/bin/leansignal-agent --config file:/etc/leansignal-agent/config.yaml
+# The agent exits 75 after applying a config saved in the LeanSignal app and
+# relies on this restart to come back with it.
 Restart=on-failure
 RestartSec=5
+UMask=0027
+# Sandbox: the whole filesystem is read-only except the data directory (file
+# offsets, diagnostics). install.sh adds /etc/leansignal-agent in a drop-in
+# only when remote config write is on. /home stays visible read-only rather
+# than hidden: hiding it would make the hostmetrics filesystem scraper report
+# the placeholder mount instead of a separate /home partition, and the user
+# can read only what every user can there anyway.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ReadWritePaths=/var/lib/leansignal-agent
 
 [Install]
 WantedBy=multi-user.target

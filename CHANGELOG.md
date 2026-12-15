@@ -29,6 +29,40 @@ All notable changes to this project are documented here. The format is based on
     writable.
   - **Docker compose:** the example config sets it to `false` explicitly. Its
     config is a read-only bind mount, so nothing changes in practice.
+- **Linux host installs run every service as an unprivileged
+  `leansignal-agent` system user, in a systemd sandbox.** The agent and the
+  co-located VictoriaMetrics, Loki and Tempo used to run as root, so anything
+  that could steer the agent's config could reach every file on the host. The
+  installer now creates the user (in `systemd-journal`, so the journald
+  receivers still read the stores' logs) and gives it `/var/lib/leansignal-agent`.
+  `/etc/leansignal-agent` stays root-owned and group-readable, and `agent.env`
+  stays root-only. Each unit sets `NoNewPrivileges`, `ProtectSystem=strict`
+  with `ReadWritePaths` for its own data directory, `PrivateTmp` and
+  `ProtectHome` (`read-only` for the agent, so filesystem metrics for a
+  separate `/home` stay correct). The agent keeps reading what the default
+  config collects. Receivers you add for files only root can read need access
+  granted to the user (see `docs/install-linux.md`). Re-running the installer
+  over an older install stops the services, moves ownership of the data
+  directory to the user and restarts them; it now restarts services instead of
+  leaving already running ones on the old binaries. `uninstall.sh --purge` also
+  removes the user.
+- **Installers: `--allow-remote-config` (`-AllowRemoteConfig` on Windows)** is
+  the explicit opt-in for editing the config from the LeanSignal app. It sets
+  `remote_config_write: true`, including in a config kept from an earlier
+  install. On Linux it also makes `/etc/leansignal-agent` group-writable and adds
+  the drop-in `leansignal-agent.service.d/remote-config-write.conf`, which
+  re-opens that directory under `ProtectSystem=strict`. On macOS and Windows,
+  where the agent still runs as root / LocalSystem, the installers warn what
+  that grants.
+- **Upgrades report instead of silently changing behaviour.** `upgrade.sh` and
+  `upgrade.ps1` leave the service user alone: a root-run install stays root,
+  and the script prints how to move it with `install.sh`. They warn when the
+  config relied on the old `remote_config_write` default, and warn when remote
+  write is on while the agent runs as root. `--allow-remote-config` sets the
+  key, plus the Linux directory permissions and drop-in for a migrated install,
+  and the rollback restores the previous config.
+- **A saved config's `.bak` is replaced rather than written in place**, so an
+  unprivileged agent can refresh a backup left by an earlier root-run agent.
 - **`get_diagnosis` no longer writes its cache dumps through a shared,
   predictable `/tmp` path.** The three YAML dumps went to
   `/tmp/leansignal-agent/<fixed name>` with a plain create-and-write, as root

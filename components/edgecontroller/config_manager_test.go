@@ -323,6 +323,12 @@ func TestApplyWritesValidatedConfigAndBacksUpThePrevious(t *testing.T) {
 		t.Errorf("backup = %q, want the previous contents", backup)
 	}
 
+	if info, err := os.Stat(primary + backupSuffix); err != nil {
+		t.Errorf("stat backup: %v", err)
+	} else if info.Mode().Perm() != 0o600 {
+		t.Errorf("backup mode = %04o, want 0600", info.Mode().Perm())
+	}
+
 	// No staging file left behind.
 	entries, _ := os.ReadDir(filepath.Dir(primary))
 	for _, e := range entries {
@@ -490,6 +496,30 @@ func TestApplySkipReloadReportsRestartNeeded(t *testing.T) {
 
 	if !strings.Contains(msg, "restart") {
 		t.Errorf("message should mention a restart, got %q", msg)
+	}
+}
+
+// A .bak the agent cannot write — left by an earlier root-run agent or by the
+// installer on a Linux host, where the agent now runs unprivileged — is
+// replaced through the directory instead of failing the backup.
+func TestApplyReplacesABackupItCannotWrite(t *testing.T) {
+	m, primary := newTestManager(t, 0)
+
+	if err := os.WriteFile(primary+backupSuffix, []byte("stale"), 0o400); err != nil {
+		t.Fatalf("seed backup: %v", err)
+	}
+
+	if _, _, err := m.Apply(context.Background(), "", []byte("service:\n  pipelines: {}\n"), true); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+
+	backup, err := os.ReadFile(primary + backupSuffix)
+	if err != nil {
+		t.Fatalf("read backup: %v", err)
+	}
+
+	if string(backup) != "service:\n  extensions: []\n" {
+		t.Errorf("backup = %q, want the previous config", backup)
 	}
 }
 

@@ -10,6 +10,9 @@
   .\install.ps1 -AgentKey KEY -AgentName NAME -Tenant SLUG
   # Advanced: -Domain pins the region (skips the lookup); -Endpoint /
   # -DataplaneEndpoint / -LokiEndpoint / -TempoEndpoint pin individual hosts.
+  # -AllowRemoteConfig lets tenant admins edit this agent's config from the
+  # LeanSignal app (off by default: a config edit can read any file the agent,
+  # which runs as LocalSystem, can read).
 #>
 [CmdletBinding()]
 param(
@@ -30,13 +33,74 @@ param(
   [string]$TempoEndpoint,
   [string]$Version = "latest",
   [string]$Repo = "LeanSignal/leansignal-agent",
-  [switch]$NoVM
+  [switch]$NoVM,
+  # Set remote_config_write: true (also in a config kept from an earlier install).
+  [switch]$AllowRemoteConfig
 )
 
 $ErrorActionPreference = "Stop"
 
 function Info($m) { Write-Host "[leansignal] $m" -ForegroundColor Cyan }
+function Warn($m) { Write-Host "[leansignal] WARNING: $m" -ForegroundColor Yellow }
 function Die($m)  { Write-Host "[leansignal] ERROR: $m" -ForegroundColor Red; exit 1 }
+
+# --- remote config write (keep identical in install.ps1 and upgrade.ps1) -----
+# Line-based, like the awk in install.sh: these read and set
+# `remote_config_write` under the leansignal_edge_controller extension in the
+# block layout the shipped configs use (the extension's keys indented under it,
+# possibly interleaved with blank lines and comments).
+function Get-Indent([string]$line) { return $line.Length - $line.TrimStart(' ').Length }
+function Test-SkipLine([string]$line) { return $line -match '^\s*(#.*)?$' }
+
+# The setting's literal value ("true", "false", ...), "unset" when the
+# extension does not set it, or "none" when the file is missing or has no
+# leansignal_edge_controller extension (edge mode).
+function Get-RemoteConfigWrite([string]$path) {
+  if (-not (Test-Path -LiteralPath $path)) { return "none" }
+  $found = $false; $base = 0; $value = ""
+  foreach ($line in (Get-Content -LiteralPath $path)) {
+    if (-not $found) {
+      if ($line -match '^\s*leansignal_edge_controller:\s*(#.*)?$') { $found = $true; $base = Get-Indent $line }
+      continue
+    }
+    if (Test-SkipLine $line) { continue }
+    if ((Get-Indent $line) -le $base) { break }
+    if ($line -match '^\s*remote_config_write:\s*([^#]*?)\s*(#.*)?$') { $value = $Matches[1] -replace '["'']', '' }
+  }
+  if (-not $found) { return "none" }
+  if (-not $value) { return "unset" }
+  return $value
+}
+
+# Sets the key in place, inserting it as the extension's first key when absent.
+# Returns $false, leaving the file untouched, when it has no such extension.
+function Set-RemoteConfigWrite([string]$path, [string]$value) {
+  $lines = @(Get-Content -LiteralPath $path)
+  $hdr = -1; $base = 0; $child = 0; $keys = @()
+  for ($i = 0; $i -lt $lines.Count; $i++) {
+    $line = $lines[$i]
+    if ($hdr -lt 0) {
+      if ($line -match '^\s*leansignal_edge_controller:\s*(#.*)?$') { $hdr = $i; $base = Get-Indent $line }
+      continue
+    }
+    if (Test-SkipLine $line) { continue }
+    if ((Get-Indent $line) -le $base) { break }
+    if (-not $child) { $child = Get-Indent $line }
+    if ($line -match '^\s*remote_config_write:') { $keys += $i }
+  }
+  if ($hdr -lt 0) { return $false }
+  $out = New-Object System.Collections.Generic.List[string]
+  for ($i = 0; $i -lt $lines.Count; $i++) {
+    if ($keys -contains $i) { $out.Add((' ' * (Get-Indent $lines[$i])) + "remote_config_write: $value"); continue }
+    $out.Add($lines[$i])
+    if (($i -eq $hdr) -and ($keys.Count -eq 0)) {
+      $n = if ($child) { $child } else { $base + 2 }
+      $out.Add((' ' * $n) + "remote_config_write: $value")
+    }
+  }
+  Set-Content -LiteralPath $path -Value $out -Encoding UTF8
+  return $true
+}
 
 # Require admin (needed to create services and write to Program Files).
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -143,6 +207,30 @@ function Render-Config([string]$src, [string]$dst) {
 
 if (-not (Test-Path $cfgDst)) { Render-Config $cfgSrc $cfgDst }
 else { Render-Config $cfgSrc "$cfgDst.new"; Info "existing config kept; template at $cfgDst.new" }
+
+# Remote config write: off unless asked for, since a config saved from the
+# LeanSignal app can point a receiver at any file the agent can read. The flag
+# also applies to a config kept from an earlier install (an explicit request).
+if ($AllowRemoteConfig) {
+  if ($mode -eq "edge") { Warn "-AllowRemoteConfig ignored: an edge agent has no control channel to receive edits" }
+  else {
+    foreach ($f in @($cfgDst, "$cfgDst.new")) {
+      if ((Test-Path -LiteralPath $f) -and -not (Set-RemoteConfigWrite $f "true")) {
+        Warn "$f has no leansignal_edge_controller extension; remote_config_write not set"
+      }
+    }
+  }
+}
+$rcw = Get-RemoteConfigWrite $cfgDst
+switch ($rcw) {
+  "true" {
+    Info "remote config write: ON - tenant admins can edit $cfgDst from the LeanSignal app"
+    Warn "the agent service runs as LocalSystem, so a config edit from the LeanSignal app can read any file on this host"
+  }
+  "none" { }
+  { $_ -in @("false", "unset") } { Info "remote config write: off (re-run with -AllowRemoteConfig to edit this config from the LeanSignal app)" }
+  default { Warn "remote_config_write is '$rcw' in $cfgDst" }
+}
 
 # Services (sc.exe). Environment is passed to the agent service via its registry Environment value.
 if ($installVM) {

@@ -5,6 +5,11 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+# Runs as the agent's unprivileged user and may write only its own data
+# directory (ProtectSystem=strict below).
+User=leansignal-agent
+Group=leansignal-agent
+WorkingDirectory=/var/lib/leansignal-agent/tempo
 # Soft heap target: the co-located Tempo has no cgroup memory limit on a host
 # install, so GOMEMLIMIT is its effective ceiling — GC keeps the heap near this
 # and reclaims transient completion/compaction spikes instead of OOMing. ~650MiB
@@ -15,6 +20,12 @@ ExecStart=/usr/local/bin/tempo \
 Restart=on-failure
 RestartSec=5
 LimitNOFILE=1048576
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/leansignal-agent/tempo
 
 [Install]
 WantedBy=multi-user.target

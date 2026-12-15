@@ -515,9 +515,13 @@ func sanitizeValidatorOutput(out, candidate, path string) string {
 
 // commit backs up the current config and moves the validated candidate into
 // place. The rename is atomic, so the collector never observes a partial file.
+//
+// The backup is replaced rather than written in place: on a Linux host install
+// the agent runs unprivileged and may own the directory but not a .bak left by
+// an earlier root-run agent or by the installer.
 func (m *configManager) commit(path, candidate string) error {
 	if current, err := os.ReadFile(path); err == nil { //nolint:gosec // path is one of this process's own --config files
-		if err := os.WriteFile(path+backupSuffix, current, 0o600); err != nil {
+		if err := replaceFile(path+backupSuffix, current, 0o600); err != nil {
 			m.logger.Warn("could not back up the previous config; continuing",
 				zap.String("path", path), zap.Error(err))
 		}

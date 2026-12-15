@@ -33,6 +33,7 @@ Invoke-WebRequest $u -OutFile install.ps1
 | `-Tenant` | tenant slug (required for **central** mode). The agent resolves the tenant's region from control-center at startup and derives every backend host from it — gRPC control plus the metrics/logs/traces ingest hosts |
 | `-Version` | specific version (default: latest) |
 | `-NoVM` | don't install the local VictoriaMetrics |
+| `-AllowRemoteConfig` | let tenant admins **edit** this agent's config from the LeanSignal app (`remote_config_write: true`; also applied to an existing `config.yaml`). Off by default: the service runs as LocalSystem, so a config edit can point a receiver at any file on this machine |
 
 Advanced — each of these **pins** one value and skips resolution for it; leave
 them unset to let the agent derive everything from `-Tenant`:

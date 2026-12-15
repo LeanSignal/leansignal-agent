@@ -14,6 +14,11 @@
 
   The binary is rolled back automatically if the service does not come back healthy.
 
+  Remote config write is now off unless the config sets it. The script says
+  when this agent's config relied on the old default (editing from the
+  LeanSignal app then stops after the upgrade); -AllowRemoteConfig sets
+  remote_config_write: true to keep it.
+
 .EXAMPLE
   # agent -> latest, VM untouched (run from an elevated PowerShell)
   .\upgrade.ps1
@@ -21,6 +26,8 @@
   .\upgrade.ps1 -Version v0.2.0
 .EXAMPLE
   .\upgrade.ps1 -WithVM          # also upgrade VictoriaMetrics (snapshots first)
+.EXAMPLE
+  .\upgrade.ps1 -AllowRemoteConfig   # keep editing the config from the LeanSignal app
 #>
 [CmdletBinding()]
 param(
@@ -28,7 +35,8 @@ param(
   [string]$Repo = "LeanSignal/leansignal-agent",
   [switch]$WithVM,
   [string]$VmVersion,
-  [switch]$SkipSnapshot
+  [switch]$SkipSnapshot,
+  [switch]$AllowRemoteConfig
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,6 +44,64 @@ $ErrorActionPreference = "Stop"
 function Info($m) { Write-Host "[leansignal] $m" -ForegroundColor Cyan }
 function Warn($m) { Write-Host "[leansignal] WARNING: $m" -ForegroundColor Yellow }
 function Die($m)  { Write-Host "[leansignal] ERROR: $m" -ForegroundColor Red; exit 1 }
+
+# --- remote config write (keep identical in install.ps1 and upgrade.ps1) -----
+# Line-based, like the awk in install.sh: these read and set
+# `remote_config_write` under the leansignal_edge_controller extension in the
+# block layout the shipped configs use (the extension's keys indented under it,
+# possibly interleaved with blank lines and comments).
+function Get-Indent([string]$line) { return $line.Length - $line.TrimStart(' ').Length }
+function Test-SkipLine([string]$line) { return $line -match '^\s*(#.*)?$' }
+
+# The setting's literal value ("true", "false", ...), "unset" when the
+# extension does not set it, or "none" when the file is missing or has no
+# leansignal_edge_controller extension (edge mode).
+function Get-RemoteConfigWrite([string]$path) {
+  if (-not (Test-Path -LiteralPath $path)) { return "none" }
+  $found = $false; $base = 0; $value = ""
+  foreach ($line in (Get-Content -LiteralPath $path)) {
+    if (-not $found) {
+      if ($line -match '^\s*leansignal_edge_controller:\s*(#.*)?$') { $found = $true; $base = Get-Indent $line }
+      continue
+    }
+    if (Test-SkipLine $line) { continue }
+    if ((Get-Indent $line) -le $base) { break }
+    if ($line -match '^\s*remote_config_write:\s*([^#]*?)\s*(#.*)?$') { $value = $Matches[1] -replace '["'']', '' }
+  }
+  if (-not $found) { return "none" }
+  if (-not $value) { return "unset" }
+  return $value
+}
+
+# Sets the key in place, inserting it as the extension's first key when absent.
+# Returns $false, leaving the file untouched, when it has no such extension.
+function Set-RemoteConfigWrite([string]$path, [string]$value) {
+  $lines = @(Get-Content -LiteralPath $path)
+  $hdr = -1; $base = 0; $child = 0; $keys = @()
+  for ($i = 0; $i -lt $lines.Count; $i++) {
+    $line = $lines[$i]
+    if ($hdr -lt 0) {
+      if ($line -match '^\s*leansignal_edge_controller:\s*(#.*)?$') { $hdr = $i; $base = Get-Indent $line }
+      continue
+    }
+    if (Test-SkipLine $line) { continue }
+    if ((Get-Indent $line) -le $base) { break }
+    if (-not $child) { $child = Get-Indent $line }
+    if ($line -match '^\s*remote_config_write:') { $keys += $i }
+  }
+  if ($hdr -lt 0) { return $false }
+  $out = New-Object System.Collections.Generic.List[string]
+  for ($i = 0; $i -lt $lines.Count; $i++) {
+    if ($keys -contains $i) { $out.Add((' ' * (Get-Indent $lines[$i])) + "remote_config_write: $value"); continue }
+    $out.Add($lines[$i])
+    if (($i -eq $hdr) -and ($keys.Count -eq 0)) {
+      $n = if ($child) { $child } else { $base + 2 }
+      $out.Add((' ' * $n) + "remote_config_write: $value")
+    }
+  }
+  Set-Content -LiteralPath $path -Value $out -Encoding UTF8
+  return $true
+}
 
 # Start a service without letting a failure become terminating — rollback paths
 # must always attempt every service start (the agent depends on the VM service).
@@ -54,6 +120,22 @@ $agentExe   = Join-Path $installDir "leansignal-agent.exe"
 $vmExe      = Join-Path $installDir "victoria-metrics.exe"
 
 if (-not (Test-Path $agentExe)) { Die "no existing agent at $agentExe — use install.ps1 for a fresh install" }
+
+# Remote config write: report, never change it silently.
+$agentCfg = Join-Path $dataDir "config.yaml"
+$rcw = Get-RemoteConfigWrite $agentCfg
+if ($AllowRemoteConfig -and ($rcw -eq "none")) {
+  Warn "-AllowRemoteConfig ignored: $agentCfg has no leansignal_edge_controller extension (edge agents have no control channel)"
+  $AllowRemoteConfig = $false
+}
+if ($AllowRemoteConfig) {
+  Info "remote config write: will be turned ON in $agentCfg (-AllowRemoteConfig)"
+  Warn "the agent service runs as LocalSystem, so a config edit from the LeanSignal app can read any file on this host"
+} elseif ($rcw -eq "unset") {
+  Warn "remote config write is now OFF unless set, and $agentCfg does not set it. After this upgrade the LeanSignal app shows this agent's config read-only. To keep editing it there, re-run with -AllowRemoteConfig, or add 'remote_config_write: true' under leansignal_edge_controller and restart the agent."
+} elseif ($rcw -eq "true") {
+  Warn "remote config write is ON while the agent runs as LocalSystem: a config edit from the LeanSignal app can read any file on this host"
+}
 
 function Wait-Healthy($url, $label) {
   for ($i = 0; $i -lt 30; $i++) {
@@ -82,7 +164,8 @@ Info "target release: $Version"
 
 # Exact-version skip (parsed semver equality, so 0.2.10 != 0.2.1)
 $curSem = Get-Semver $curVer
-if ((-not $WithVM) -and $curSem -and ($curSem -eq $verNoV)) {
+# Not with -AllowRemoteConfig, whose config change needs the restart below.
+if ((-not $WithVM) -and (-not $AllowRemoteConfig) -and $curSem -and ($curSem -eq $verNoV)) {
   Info "agent already at $Version; nothing to do"; exit 0
 }
 
@@ -124,6 +207,12 @@ Copy-Item $agentExe $backup -Force
 Info "stopping the agent service (VictoriaMetrics keeps running)"
 Stop-Service LeanSignalAgent -Force
 Copy-Item $newBin $agentExe -Force
+$cfgChanged = $false
+if ($AllowRemoteConfig) {
+  Copy-Item $agentCfg (Join-Path $tmp "config.yaml.orig") -Force
+  if (Set-RemoteConfigWrite $agentCfg "true") { $cfgChanged = $true; Info "set remote_config_write: true in $agentCfg" }
+  else { Warn "could not set remote_config_write in $agentCfg" }
+}
 Start-Svc LeanSignalAgent
 
 if (Wait-Healthy "http://127.0.0.1:13133/" "agent") {
@@ -134,6 +223,7 @@ if (Wait-Healthy "http://127.0.0.1:13133/" "agent") {
   Warn "agent did not become healthy — rolling back to the previous binary"
   Stop-Service LeanSignalAgent -Force
   Copy-Item $backup $agentExe -Force
+  if ($cfgChanged) { Copy-Item (Join-Path $tmp "config.yaml.orig") $agentCfg -Force; Warn "restored the previous $agentCfg" }
   Start-Svc LeanSignalAgent
   Die "agent upgrade failed and was rolled back (VictoriaMetrics data untouched)"
 }

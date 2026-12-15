@@ -112,7 +112,7 @@ func (e *edgeControllerExtension) writeCacheFiles() {
 			continue
 		}
 		path := filepath.Join(dir, f.name)
-		if err := replaceFile(path, data); err != nil {
+		if err := replaceFile(path, data, diagnosticsFilePerm); err != nil {
 			e.logger.Warn("diagnosis: write failed", zap.String("path", path), zap.Error(err))
 			continue
 		}
@@ -156,10 +156,11 @@ func ensurePrivateDir(dir string) error {
 	return checkDirPrivate(info, os.Geteuid())
 }
 
-// replaceFile writes data to a temp file beside path and renames it into place.
-// rename replaces whatever entry is at path, symlink included, instead of
-// writing through it, and readers never see a half-written dump.
-func replaceFile(path string, data []byte) error {
+// replaceFile writes data to a temp file beside path and renames it into place
+// with mode perm. rename replaces whatever entry is at path, symlink included,
+// instead of writing through it, readers never see a half-written file, and it
+// needs write access to the directory only, not to a file already at path.
+func replaceFile(path string, data []byte, perm os.FileMode) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err
@@ -174,9 +175,7 @@ func replaceFile(path string, data []byte) error {
 		return err
 	}
 
-	// CreateTemp already uses 0600; Chmod keeps that explicit should the
-	// constant ever change.
-	if err := tmp.Chmod(diagnosticsFilePerm); err != nil {
+	if err := tmp.Chmod(perm); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpPath)
 

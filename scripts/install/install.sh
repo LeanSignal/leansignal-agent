@@ -15,6 +15,10 @@
 # Advanced: override the derived hosts with --endpoint / --dataplane-endpoint, or
 # the domain with --domain (default: eu11.leansignal.io).
 #
+# On Linux every service runs as the unprivileged `leansignal-agent` system
+# user, which the installer creates. Editing the agent's config from the
+# LeanSignal app is off unless you pass --allow-remote-config.
+#
 # Review this script before piping it to a shell.
 set -euo pipefail
 
@@ -54,10 +58,15 @@ INSTALL_LOKI="${INSTALL_LOKI:-1}"
 INSTALL_TEMPO="${INSTALL_TEMPO:-1}"
 FROM_UPSTREAM=0
 BUNDLE_FILE="${BUNDLE_FILE:-}"
+ALLOW_REMOTE_CONFIG=0
 
 BIN_DIR="/usr/local/bin"
+# Linux: the unprivileged system user every LeanSignal service runs as. The
+# name is fixed in the systemd units under service-templates/.
+SVC_USER="leansignal-agent"
 
 info() { printf '\033[0;36m[leansignal]\033[0m %s\n' "$*"; }
+warn() { printf '\033[0;33m[leansignal] WARNING:\033[0m %s\n' "$*" >&2; }
 err()  { printf '\033[0;31m[leansignal] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
 usage() {
@@ -98,6 +107,10 @@ Usage: install.sh --agent-key KEY --agent-name NAME --tenant NAME [options]
   --no-loki                  Do not install the local Loki (log store)
   --no-tempo                 Do not install the local Tempo (trace store)
   --from-upstream            Pull VictoriaMetrics from upstream instead of the bundle
+  --allow-remote-config      Let tenant admins edit this agent's config from the
+                             LeanSignal app (remote_config_write: true). Off by
+                             default: a config edit can read any file the agent
+                             can. Also applied to an existing config.yaml
   -h, --help                 Show this help
 EOF
 }
@@ -124,6 +137,7 @@ while [ $# -gt 0 ]; do
     --no-loki) INSTALL_LOKI=0; shift;;
     --no-tempo) INSTALL_TEMPO=0; shift;;
     --from-upstream) FROM_UPSTREAM=1; shift;;
+    --allow-remote-config) ALLOW_REMOTE_CONFIG=1; shift;;
     -h|--help) usage; exit 0;;
     *) err "unknown option: $1";;
   esac
@@ -350,6 +364,72 @@ render_config() {
   fi | sed -e "s|__DATA_DIR__|${DATA_DIR}|g"
 }
 
+# --- remote config write (keep identical in install.sh and upgrade.sh) --------
+# These read and set `remote_config_write` under the leansignal_edge_controller
+# extension with awk, since a host has no YAML tool to rely on. They handle the
+# block layout the shipped configs use: the extension's keys are indented under
+# it and may be interleaved with blank lines and comments.
+
+# remote_config_write_state FILE — print the setting's literal value ("true",
+# "false", ...), "unset" when the extension does not set it, or "none" when
+# FILE is missing or has no leansignal_edge_controller extension (edge mode).
+remote_config_write_state() {
+  [ -f "$1" ] || { echo none; return 0; }
+  awk -v q="'" '
+    function indent(s) { match(s, /^ */); return RLENGTH }
+    function skip(s) { return s ~ /^[ \t]*(#.*)?$/ }
+    !found && /^[ \t]*leansignal_edge_controller:[ \t]*(#.*)?$/ { found = 1; base = indent($0); next }
+    found && !done && !skip($0) {
+      if (indent($0) <= base) { done = 1; next }
+      if ($0 ~ /^[ \t]*remote_config_write:/) {
+        v = $0
+        sub(/^[ \t]*remote_config_write:[ \t]*/, "", v)
+        sub(/[ \t]*#.*$/, "", v)
+        gsub(/"/, "", v)
+        gsub(q, "", v)
+        value = v
+      }
+    }
+    END {
+      if (!found) print "none"
+      else if (value == "") print "unset"
+      else print value
+    }
+  ' "$1"
+}
+
+# set_remote_config_write FILE true|false — set the key in place, inserting it
+# as the extension's first key when absent. The file keeps its owner and mode.
+# Returns non-zero, leaving FILE untouched, when it has no such extension.
+set_remote_config_write() {
+  local out
+  out="$(awk -v want="$2" '
+    function indent(s) { match(s, /^ */); return RLENGTH }
+    function spaces(n,   s) { s = ""; while (n-- > 0) s = s " "; return s }
+    function skip(s) { return s ~ /^[ \t]*(#.*)?$/ }
+    function key(s) { return s ~ /^[ \t]*remote_config_write:/ }
+    # Pass 1: locate the block, its key indent, and whether the key is set.
+    NR == FNR {
+      if (!found && $0 ~ /^[ \t]*leansignal_edge_controller:[ \t]*(#.*)?$/) { found = 1; hdr = FNR; base = indent($0); next }
+      if (found && !done && !skip($0)) {
+        if (indent($0) <= base) { done = 1; next }
+        if (!child) child = indent($0)
+        if (key($0)) has = 1
+      }
+      next
+    }
+    # Pass 2: rewrite.
+    {
+      if (found && FNR > hdr && !left && !skip($0) && indent($0) <= base) left = 1
+      if (has && found && FNR > hdr && !left && key($0)) { print spaces(indent($0)) "remote_config_write: " want; next }
+      print
+      if (found && !has && FNR == hdr) print spaces(child ? child : base + 2) "remote_config_write: " want
+    }
+    END { if (!found) exit 3 }
+  ' "$1" "$1")" || return 1
+  printf '%s\n' "$out" > "$1"
+}
+
 # config (do not clobber an existing one)
 if [ -f "$CONF_DIR/config.yaml" ]; then
   render_config "$SRC_CONFIG" > "$CONF_DIR/config.yaml.new"
@@ -412,24 +492,130 @@ fi
 umask 022
 info "wrote $CONF_DIR/agent.env (0600)"
 
+# --- remote config write -------------------------------------------------------
+# Off unless asked for: a config saved from the LeanSignal app can point a
+# receiver at any file the agent can read. The flag also applies to a config
+# kept from an earlier install, since passing it is an explicit request.
+if [ "$ALLOW_REMOTE_CONFIG" -eq 1 ]; then
+  if [ "$MODE" = edge ]; then
+    warn "--allow-remote-config ignored: an edge agent has no control channel to receive edits"
+  else
+    for f in "$CONF_DIR/config.yaml" "$CONF_DIR/config.yaml.new"; do
+      [ -f "$f" ] || continue
+      set_remote_config_write "$f" true || warn "$f has no leansignal_edge_controller extension; remote_config_write not set"
+    done
+  fi
+fi
+REMOTE_WRITE=0
+rcw="$(remote_config_write_state "$CONF_DIR/config.yaml")"
+case "$rcw" in
+  true)
+    REMOTE_WRITE=1
+    info "remote config write: ON - tenant admins can edit $CONF_DIR/config.yaml from the LeanSignal app"
+    if [ "$PLATFORM" = darwin ]; then
+      warn "the agent runs as root on macOS, so a config edit from the LeanSignal app can read any file on this host"
+    fi
+    ;;
+  none) ;; # edge mode: nothing to edit remotely
+  false|unset) info "remote config write: off (re-run with --allow-remote-config to edit this config from the LeanSignal app)";;
+  *) warn "remote_config_write is '${rcw}' in $CONF_DIR/config.yaml; the installer treats it as off and leaves $CONF_DIR read-only to the agent";;
+esac
+
+# --- service user + ownership (Linux) -----------------------------------------
+# Every service runs as the unprivileged $SVC_USER (User= in the units), so a
+# compromised or misused agent is confined to what that user can reach. The
+# config stays root-owned and group-readable; the agent may replace files in
+# $CONF_DIR only when remote config write is on, the one case where it writes
+# its own config. agent.env stays root-only: systemd reads it as root.
+if [ "$PLATFORM" = linux ]; then
+  # The units this run installs, in start order.
+  units="leansignal-agent.service"
+  if [ "$INSTALL_TEMPO" -eq 1 ]; then units="leansignal-tempo.service $units"; fi
+  if [ "$INSTALL_LOKI" -eq 1 ]; then units="leansignal-loki.service $units"; fi
+  if [ "$INSTALL_VM" -eq 1 ]; then units="leansignal-victoria-metrics.service $units"; fi
+
+  # A Loki or Tempo left from an older install and not reinstalled by this run
+  # (--no-loki / --no-tempo) may still run as root and read its config from
+  # $CONF_DIR. Letting the agent write there would let it rewrite that config.
+  if [ "$REMOTE_WRITE" -eq 1 ]; then
+    for unit in leansignal-loki.service leansignal-tempo.service; do
+      case " $units " in *" $unit "*) continue;; esac
+      if [ -f "/etc/systemd/system/$unit" ] && ! grep -q "^User=${SVC_USER}\$" "/etc/systemd/system/$unit"; then
+        warn "$unit runs as root and reads its config from $CONF_DIR, so the agent is not allowed to write there: config edits from the LeanSignal app will be refused. Re-run without --no-loki / --no-tempo to move it to ${SVC_USER}."
+        REMOTE_WRITE=0
+      fi
+    done
+  fi
+
+  if ! getent passwd "$SVC_USER" >/dev/null 2>&1; then
+    command -v useradd >/dev/null 2>&1 || err "useradd not found; cannot create the ${SVC_USER} service user"
+    nologin=/usr/sbin/nologin
+    [ -x "$nologin" ] || nologin=/sbin/nologin
+    [ -x "$nologin" ] || nologin=/bin/false
+    useradd --system --user-group --no-create-home --home-dir "$DATA_DIR" --shell "$nologin" "$SVC_USER"
+    info "created system user ${SVC_USER}"
+  fi
+  # The journald receivers read the co-located stores' logs from the system
+  # journal, which members of systemd-journal may read.
+  if [ "$STORE_LOGS" -eq 1 ]; then
+    if getent group systemd-journal >/dev/null 2>&1; then
+      usermod -a -G systemd-journal "$SVC_USER"
+    else
+      warn "no systemd-journal group; the agent cannot read the stores' logs from the journal"
+    fi
+  fi
+
+  # Stop before re-owning: on a re-install over an older, root-run install, a
+  # root process must not create files after the chown below. A store left out
+  # of this run (--no-loki, ...) keeps running as it was.
+  stop_order=""
+  for unit in $units; do stop_order="$unit $stop_order"; done
+  for unit in $stop_order; do
+    systemctl stop "$unit" 2>/dev/null || true
+  done
+
+  chown root:"$SVC_USER" "$CONF_DIR"
+  if [ "$REMOTE_WRITE" -eq 1 ]; then chmod 0770 "$CONF_DIR"; else chmod 0750 "$CONF_DIR"; fi
+  for f in config.yaml config.yaml.new config.yaml.bak loki.yaml loki.yaml.new tempo.yaml tempo.yaml.new; do
+    [ -f "$CONF_DIR/$f" ] || continue
+    chown root:"$SVC_USER" "$CONF_DIR/$f"
+    chmod 0640 "$CONF_DIR/$f"
+  done
+  chown root:root "$CONF_DIR/agent.env"
+  chmod 0600 "$CONF_DIR/agent.env"
+  # Data written by an older, root-run install moves to the service user.
+  info "setting ownership of $DATA_DIR to ${SVC_USER} (can take a moment on a large store)"
+  chown -R "$SVC_USER:$SVC_USER" "$DATA_DIR"
+  chmod 0750 "$DATA_DIR"
+fi
+
 # --- services ----------------------------------------------------------------
 if [ "$PLATFORM" = linux ]; then
-  if [ "$INSTALL_VM" -eq 1 ]; then
-    cp "$tmp/service-templates/leansignal-victoria-metrics.service" /etc/systemd/system/
+  for unit in $units; do
+    cp "$tmp/service-templates/$unit" /etc/systemd/system/
+  done
+  # ProtectSystem=strict leaves $CONF_DIR read-only to the agent unless this
+  # drop-in re-opens it, which only remote config write needs.
+  dropin_dir=/etc/systemd/system/leansignal-agent.service.d
+  if [ "$REMOTE_WRITE" -eq 1 ]; then
+    install -d "$dropin_dir"
+    cat > "$dropin_dir/remote-config-write.conf" <<EOF
+# Written by install.sh because remote config write is on: lets the agent
+# replace its own config when an edit is saved in the LeanSignal app.
+[Service]
+ReadWritePaths=${CONF_DIR}
+EOF
+  else
+    rm -f "$dropin_dir/remote-config-write.conf"
   fi
-  if [ "$INSTALL_LOKI" -eq 1 ]; then
-    cp "$tmp/service-templates/leansignal-loki.service" /etc/systemd/system/
-  fi
-  if [ "$INSTALL_TEMPO" -eq 1 ]; then
-    cp "$tmp/service-templates/leansignal-tempo.service" /etc/systemd/system/
-  fi
-  cp "$tmp/service-templates/leansignal-agent.service" /etc/systemd/system/
   systemctl daemon-reload
-  if [ "$INSTALL_VM" -eq 1 ]; then systemctl enable --now leansignal-victoria-metrics.service; fi
-  if [ "$INSTALL_LOKI" -eq 1 ]; then systemctl enable --now leansignal-loki.service; fi
-  if [ "$INSTALL_TEMPO" -eq 1 ]; then systemctl enable --now leansignal-tempo.service; fi
-  systemctl enable --now leansignal-agent.service
-  info "services started (systemctl status leansignal-agent)"
+  # restart, not `enable --now`: a re-install must pick up the new binaries,
+  # units and ownership, and --now leaves an already running service alone.
+  for unit in $units; do
+    systemctl enable "$unit"
+    systemctl restart "$unit"
+  done
+  info "services started as user ${SVC_USER} (systemctl status leansignal-agent)"
 else
   install -d "$LOG_DIR"
   if [ "$INSTALL_VM" -eq 1 ]; then
