@@ -465,7 +465,9 @@ app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- $_ := set $ctx "runAsGroup" 65532 -}}
 {{- end -}}
 {{- end -}}
-{{- if eq (include "leansignal-agent.nodeCollector.mode" .) "full" -}}
+{{- /* Only with hostPath mounts, like the SCC that admits spc_t: without
+       them restricted-v2 applies, and it rejects a pod-chosen SELinux type. */ -}}
+{{- if include "leansignal-agent.nodeCollector.needsHostPath" . -}}
 {{- with $nc.seLinuxType | default (ternary "spc_t" "" (not (empty (include "leansignal-agent.openshift" .)))) -}}
 {{- $_ := set $ctx "seLinuxOptions" (dict "type" .) -}}
 {{- end -}}

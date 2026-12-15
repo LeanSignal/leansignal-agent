@@ -176,6 +176,14 @@ hasnt options node-collector-configmap.yaml "hostmetrics" "hostMetrics can be di
 hasnt options node-collector-daemonset.yaml "path: /proc" "no /proc mount without host metrics"
 hasnt options node-collector-daemonset.yaml "tolerations:" "tolerations can be emptied"
 
+# OpenShift, mode full, nothing that needs hostPath: no SCC is rendered, so
+# restricted-v2 applies - and it rejects a pod that picks its SELinux type.
+render os-nohostpath "${CENTRAL[@]}" --set openshift.enabled=true --set nodeCollector.mode=full \
+  --set nodeCollector.hostMetrics.enabled=false --set nodeCollector.logs.enabled=false
+missing os-nohostpath node-collector-scc.yaml
+hasnt os-nohostpath node-collector-daemonset.yaml "hostPath" "OpenShift, nothing on the host: no hostPath"
+hasnt os-nohostpath node-collector-daemonset.yaml "seLinuxOptions" "OpenShift without the SCC: no SELinux type"
+
 render nologs "${CENTRAL[@]}" --set logs.enabled=false
 hasnt nologs node-collector-configmap.yaml "filelog" "logs.enabled=false: no pod logs"
 hasnt nologs node-collector-daemonset.yaml "runAsUser: 0" "no pod logs: not root"

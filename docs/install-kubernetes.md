@@ -193,7 +193,7 @@ All under `nodeCollector.`; the chart's
 | `logs.checkpoints.enabled` / `.hostPath` | `true` / `/var/lib/leansignal-agent` | keep read offsets on the node, in `<hostPath>/<namespace>_<release>`; off, a restarted collector starts at the end of each file |
 | `logs.dockerContainers` | `false` | also mount `/var/lib/docker/containers`, for nodes running Docker Engine through cri-dockerd |
 | `k8sAttributes.enabled` | `true` | workload names and `service_name` on pod data |
-| `seLinuxType` | `""` (`spc_t` with `openshift.enabled`) | SELinux type for mode `full` on SELinux-enforcing nodes |
+| `seLinuxType` | `""` (`spc_t` with `openshift.enabled`) | SELinux type when the pod mounts hostPath volumes (mode `full` with host metrics or logs), on SELinux-enforcing nodes |
 | `podSecurityContext` | `{}` (automatic, by mode) | a non-empty map replaces the automatic one verbatim |
 | `resources` | requests 100m / 128Mi, limits 1 CPU / 512Mi | keep a memory limit: the memory limiter works in % of it |
 | `gomemlimit` | `400MiB` | keep at ~75-80% of the memory limit |
@@ -278,9 +278,9 @@ test install.
   fails with `permission denied` even as root. RKE2 ships no default
   StorageClass.
 - **OpenShift** (*not yet verified*): `--set openshift.enabled=true` creates a
-  SecurityContextConstraints for the node collector in mode `full` (hostPath,
-  any uid, SELinux `spc_t`; not privileged, no host namespaces or
-  capabilities), drops the fixed uids from the agent, Loki, Tempo and
+  SecurityContextConstraints for the node collector when it mounts hostPath
+  volumes (mode `full` with host metrics or logs: any uid, SELinux `spc_t`;
+  not privileged, no host namespaces or capabilities), drops the fixed uids from the agent, Loki, Tempo and
   kubelet-only node collector pods so the default `restricted-v2` SCC assigns
   them, and sets `k8s_cluster` to `distribution: openshift`. The bundled
   VictoriaMetrics adapts by itself on a live install; for offline renders add

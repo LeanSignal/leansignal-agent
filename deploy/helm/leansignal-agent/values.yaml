@@ -443,10 +443,10 @@ nodeCollector:
     # Autopilot forbids it.
     kubeletProxy: false
 
-  # SELinux type for the pod in mode full. spc_t lets it read pod logs on
-  # SELinux-enforcing nodes (OpenShift/RHCOS, RKE2 with selinux: true, the RHEL
-  # family). Defaults to spc_t when openshift.enabled. Leave empty on
-  # Bottlerocket.
+  # SELinux type for the pod when it mounts hostPath volumes (mode full with
+  # hostMetrics or logs on). spc_t lets it read pod logs on SELinux-enforcing
+  # nodes (OpenShift/RHCOS, RKE2 with selinux: true, the RHEL family). Defaults
+  # to spc_t when openshift.enabled. Leave empty on Bottlerocket.
   seLinuxType: ""
 
   # {} = automatic, by mode (see `mode` above). Any non-empty map replaces the

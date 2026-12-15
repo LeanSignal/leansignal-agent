@@ -47,13 +47,14 @@ All notable changes to this project are documented here. The format is based on
   `kubeletStats.volumes.enabled` (PVC fill metrics; `nodes/pods` RBAC, or
   `rbac.kubeletProxy` before Kubernetes 1.33), `logs.excludeNamespaces`,
   `logs.maxLogSize`, `logs.checkpoints`, `logs.dockerContainers` (cri-dockerd
-  nodes), `seLinuxType` (`spc_t` on SELinux-enforcing nodes), `resources`,
+  nodes), `seLinuxType` (`spc_t` on SELinux-enforcing nodes; only set while the pod mounts hostPath volumes), `resources`,
   `gomemlimit`, `exporter.queueSizeBytes`, `existingConfigMap`, and the usual
   scheduling knobs (default: every taint tolerated, Linux nodes, EKS Fargate
   and AKS virtual nodes excluded).
 - **Helm chart: `openshift.enabled`.** A SecurityContextConstraints for the node
-  collector in mode `full` (hostPath, any uid, SELinux `spc_t`; not privileged,
-  no host namespaces or capabilities), no fixed uid/gid/fsGroup on the agent,
+  collector when it mounts hostPath volumes (mode `full` with host metrics or
+  pod logs: any uid, SELinux `spc_t`; not privileged, no host namespaces or
+  capabilities), no fixed uid/gid/fsGroup on the agent,
   Loki, Tempo and kubelet-only node collector pods (the default `restricted-v2`
   SCC assigns them), `k8s_cluster` `distribution: openshift` and the
   `clusterresourcequotas` RBAC it needs. The bundled VictoriaMetrics adapts by
