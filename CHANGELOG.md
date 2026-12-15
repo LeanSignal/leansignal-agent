@@ -39,7 +39,9 @@ All notable changes to this project are documented here. The format is based on
   metrics and logs. **GitOps renders (`helm template`, Argo CD, Flux) cannot
   look up the namespace and get `full`: set the mode explicitly there.** A
   Pod Security default set cluster-wide (RKE2 CIS profile, k3s hardened) is not
-  visible to the chart either.
+  visible to the chart either. An installer without `get` on namespaces must
+  set the mode explicitly too (the lookup fails the install; an explicit mode
+  skips it).
 - **Node collector settings** (`nodeCollector.*`, see `values.yaml`):
   `kubeletStats.endpoint` (IPv6 single-stack: `https://[${env:K8S_NODE_IP}]:10250`),
   `kubeletStats.insecureSkipVerify` (default `true`: kubelet serving

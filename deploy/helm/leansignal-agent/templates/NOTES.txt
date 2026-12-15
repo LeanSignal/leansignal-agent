@@ -28,7 +28,12 @@ NOTE: the bundled local VictoriaMetrics is disabled. Either enable it
 {{- if include "leansignal-agent.nodeCollector.enabled" . }}
 {{- $nc := include "leansignal-agent.nodeCollector.values" . | fromYaml }}
 {{- $mode := include "leansignal-agent.nodeCollector.mode" . }}
-{{- $psa := include "leansignal-agent.nodeCollector.psaLevel" . }}
+{{- /* The lookup only in mode auto: it fails the whole install when the
+       installer may not get namespaces, and an explicit mode is the way out. */}}
+{{- $psa := "" }}
+{{- if eq ($nc.mode | default "auto") "auto" }}
+{{- $psa = include "leansignal-agent.nodeCollector.psaLevel" . }}
+{{- end }}
 {{- $ds := include "leansignal-agent.nodeCollector.fullname" . }}
 
 Node collector: DaemonSet {{ $ds }} (one pod per Linux node), mode {{ $mode }}{{ if eq ($nc.mode | default "auto") "auto" }} (auto){{ end }}

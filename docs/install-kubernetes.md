@@ -170,6 +170,10 @@ see:
   `baseline`). Label the namespace `privileged` (a namespace label wins over
   the default) or use `kubeletOnly`.
 
+An installer that may not `get` the namespace (a namespace-scoped CI or
+Helm user) fails the install in mode `auto` with `namespaces "…" is
+forbidden`: set `nodeCollector.mode` explicitly, which skips the lookup.
+
 If the DaemonSet shows `DESIRED > 0` but `READY 0`, the pods were rejected:
 `kubectl -n leansignal get events --field-selector reason=FailedCreate`.
 

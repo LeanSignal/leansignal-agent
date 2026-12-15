@@ -54,6 +54,21 @@ hasnt() { if found "$1" "$2" "$3"; then bad "$1: $4 ('$3' in $2)"; else ok "$1: 
 exists()  { if [ -f "$(t "$1" "$2")" ]; then ok "$1: renders $2"; else bad "$1: $2 missing"; fi; }
 missing() { if [ -f "$(t "$1" "$2")" ]; then bad "$1: $2 rendered"; else ok "$1: no $2"; fi; }
 
+# NOTES.txt: helm template never renders it, so a chart copy renders a copy of
+# it (outside templates/, which .Files cannot read) as a ConfigMap through tpl.
+NC="$OUT/chart-notes"
+rm -rf "$NC"; cp -r "$W" "$NC"; cp "$W/templates/NOTES.txt" "$NC/notes.txt"
+cat >"$NC/templates/zz-notes.yaml" <<'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: notes}
+data:
+  notes: |
+{{ tpl (.Files.Get "notes.txt") . | indent 4 }}
+EOF
+# notes <name> [helm args...]: the rendered NOTES, checked with has/hasnt <name> notes ...
+notes() { local name=$1; shift; CHART_DIR="$NC" render "$name" --show-only templates/zz-notes.yaml "$@" && mv "$OUT/$name/zz-notes.yaml" "$OUT/$name/notes"; }
+
 CENTRAL=(--set leansignal.tenant=t --set leansignal.agentKey.value=k)
 EDGE=(--set leansignal.centralAgentGrpcUrl=central.example.svc:4317 --set victoria-metrics-single.enabled=false)
 
@@ -201,6 +216,18 @@ hasnt auto-restricted node-collector-daemonset.yaml "hostPath" "auto on a restri
 has auto-restricted node-collector-daemonset.yaml "runAsUser: 65532" "auto on a restricted namespace: non-root"
 CHART_DIR="$OUT/chart-restricted" render auto-restricted-full "${CENTRAL[@]}" --set nodeCollector.mode=full
 has auto-restricted-full node-collector-daemonset.yaml "path: /var/log/pods" "explicit mode full is not overridden"
+
+# An installer without `get` on namespaces: lookup errors out (only NotFound
+# yields an empty result). An explicit mode must not need it - NOTES included.
+cp -r "$NC" "$OUT/chart-forbidden"
+sed -i 's|{{- \$ns := lookup "v1" "Namespace" "" .Release.Namespace -}}|{{- $ns := fail "namespaces is forbidden" -}}|' \
+  "$OUT/chart-forbidden/templates/_helpers.tpl"
+for m in full kubeletOnly; do
+  CHART_DIR="$OUT/chart-forbidden" render "forbidden-$m" "${CENTRAL[@]}" --set "nodeCollector.mode=$m" &&
+    exists "forbidden-$m" zz-notes.yaml
+done
+if "$HELM" template "$REL" "$OUT/chart-forbidden" -n "$NS" "${CENTRAL[@]}" >/dev/null 2>&1; then
+  bad "forbidden: lookup stub not reached in mode auto"; else ok "forbidden: lookup stub reached in mode auto"; fi
 
 # The helper's built-in nodeCollector defaults must equal values.yaml: render
 # with the block removed from values.yaml (as after --reuse-values) and compare.

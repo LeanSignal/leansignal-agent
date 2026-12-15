@@ -367,12 +367,14 @@ nodeCollector:
   #   auto        - full, unless the release namespace's
   #                 pod-security.kubernetes.io/enforce label is baseline or
   #                 restricted: then kubeletOnly (the install notes say so).
-  #                 The label is read with Helm `lookup`, which needs `get` on
-  #                 namespaces and a live cluster: helm template, --dry-run,
-  #                 Argo CD and other GitOps renders cannot read it and get
-  #                 full - set the mode explicitly there. A Pod Security
-  #                 default set cluster-wide (RKE2 CIS profile, k3s hardened)
-  #                 is not visible to the chart either.
+  #                 The label is read with Helm `lookup`, which needs a live
+  #                 cluster: helm template, --dry-run, Argo CD and other GitOps
+  #                 renders cannot read it and get full - set the mode
+  #                 explicitly there. It also needs `get` on namespaces: without
+  #                 it the install fails (Forbidden) - an explicit mode skips
+  #                 the lookup. A Pod Security default set cluster-wide (RKE2
+  #                 CIS profile, k3s hardened) is not visible to the chart
+  #                 either.
   mode: auto
 
   kubeletStats:
