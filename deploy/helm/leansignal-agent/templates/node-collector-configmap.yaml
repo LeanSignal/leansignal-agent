@@ -209,7 +209,9 @@ data:
       telemetry:
         # Own telemetry via the loopback receiver, like the agent's. "normal",
         # not "detailed": multiplied by the node count, the per-RPC histograms
-        # would add many series for little use.
+        # would add many series for little use. timeout (ms): the final flushes
+        # at shutdown find the loopback receiver gone; without it they hold the
+        # pod ~30s, until SIGKILL, on every rollout.
         metrics:
           level: normal
           readers:
@@ -219,6 +221,7 @@ data:
                   otlp:
                     protocol: grpc
                     endpoint: http://127.0.0.1:4317
+                    timeout: 2000
         logs:
           level: {{ .Values.logLevel }}
     {{- if .Values.logs.enabled }}
@@ -228,6 +231,7 @@ data:
                   otlp:
                     protocol: grpc
                     endpoint: http://127.0.0.1:4317
+                    timeout: 2000
     {{- end }}
 {{- end }}
 {{- end }}

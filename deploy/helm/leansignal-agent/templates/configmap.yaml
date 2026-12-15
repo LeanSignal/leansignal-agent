@@ -443,6 +443,9 @@ data:
         # keep going to stderr for `kubectl logs`. Logs/traces are exported only
         # when a pipeline exists to receive them: otherwise the loopback receiver
         # answers Unimplemented and they would just fail (stderr still has logs).
+        # timeout (ms) on each exporter: at shutdown the loopback receiver is
+        # already gone, and the final flushes would otherwise retry for ~30s -
+        # the whole terminationGracePeriod - before the pod is SIGKILLed.
         metrics:
           level: detailed
           readers:
@@ -452,6 +455,7 @@ data:
                   otlp:
                     protocol: grpc
                     endpoint: http://127.0.0.1:4317
+                    timeout: 2000
         logs:
           level: {{ .Values.logLevel }}
     {{- if or $logs $edgeLogs }}
@@ -461,6 +465,7 @@ data:
                   otlp:
                     protocol: grpc
                     endpoint: http://127.0.0.1:4317
+                    timeout: 2000
     {{- end }}
     {{- if or $traces $edgeTraces }}
         traces:
@@ -470,5 +475,6 @@ data:
                   otlp:
                     protocol: grpc
                     endpoint: http://127.0.0.1:4317
+                    timeout: 2000
     {{- end }}
 {{- end }}
