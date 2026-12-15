@@ -179,7 +179,7 @@ message ConfigSnapshot {
   // Path of the file UpdateConfig writes when it does not name one.
   string primary_path = 2;
   // Whether the agent accepts remote config writes at all
-  // (`remote_config_write` on the edge-controller extension, default false).
+  // (`remote_config_write` on the edge-controller extension, default true).
   bool write_enabled = 3;
   // Snapshot-level failure (e.g. no config sources resolvable); empty on success.
   string error = 4;
