@@ -174,8 +174,11 @@ An installer that may not `get` the namespace (a namespace-scoped CI or
 Helm user) fails the install in mode `auto` with `namespaces "…" is
 forbidden`: set `nodeCollector.mode` explicitly, which skips the lookup.
 
-If the DaemonSet shows `DESIRED > 0` but `READY 0`, the pods were rejected:
-`kubectl -n leansignal get events --field-selector reason=FailedCreate`.
+If the DaemonSet's `UP-TO-DATE` stays below `DESIRED`, the pods were
+rejected: `kubectl -n leansignal get events --field-selector reason=FailedCreate`.
+On a first install `READY` is 0; on an upgrade (say, to mode `full` in a
+`restricted` namespace) the rolling update removes one node's collector,
+cannot create its replacement and stops there.
 
 ### Settings
 

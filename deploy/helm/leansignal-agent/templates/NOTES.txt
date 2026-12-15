@@ -81,7 +81,8 @@ offline render such as helm template or Argo CD) and assumed full.
 A Pod Security default set cluster-wide (RKE2 CIS profile, k3s hardened) is
 invisible to the chart, and rejects these pods.
 {{- end }}
-If DESIRED > 0 but READY stays 0:
+If UP-TO-DATE stays below DESIRED (READY 0 on a first install; on an upgrade
+one node loses its collector and the rollout stops there):
   kubectl -n {{ .Release.Namespace }} get events --field-selector reason=FailedCreate
 then label the namespace privileged or set nodeCollector.mode=kubeletOnly.
 {{- end }}
