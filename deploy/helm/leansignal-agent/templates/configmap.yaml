@@ -7,6 +7,7 @@
 {{- $edgeLogs := and .Values.logs.enabled (eq $mode "edge") .Values.receivers.otlp.enabled }}
 {{- $edgeTraces := and .Values.traces.enabled (eq $mode "edge") .Values.receivers.otlp.enabled }}
 {{- $cluster := include "leansignal-agent.clusterName" . }}
+{{- $k8sc := .Values.receivers.k8sCluster }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -61,7 +62,16 @@ data:
     {{- end }}
     {{- if .Values.receivers.k8sCluster.enabled }}
       k8s_cluster:
-        collection_interval: 30s
+        collection_interval: {{ $k8sc.collectionInterval | default "30s" }}
+        {{- /* hasKey: an explicit [] must stay [] (| default would refill it). */}}
+        allocatable_types_to_report: {{ ternary $k8sc.allocatableTypes (list "cpu" "memory" "ephemeral-storage" "pods") (hasKey $k8sc "allocatableTypes") | toJson }}
+        node_conditions_to_report: {{ ternary $k8sc.nodeConditions (list "Ready" "MemoryPressure" "DiskPressure" "PIDPressure") (hasKey $k8sc "nodeConditions") | toJson }}
+        # container.id changes with every container restart, which split
+        # k8s_container_restarts into one series per container instance;
+        # namespace/pod/container name identify the container anyway.
+        resource_attributes:
+          container.id:
+            enabled: false
     {{- end }}
     {{- if .Values.receivers.kubeletStats.enabled }}
       kubeletstats:

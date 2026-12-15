@@ -17,8 +17,18 @@ All notable changes to this project are documented here. The format is based on
   it on everything it forwards (it only receives from its own cluster).
   `k8s-install.sh --cluster-name`; names must be up to 63 letters, digits,
   `.`, `_` or `-`.
+- **Helm chart: `k8s_cluster` reports node allocatable resources and pressure
+  conditions** — `k8s_node_allocatable_{cpu,memory_bytes,ephemeral_storage_bytes,pods}`
+  and `k8s_node_condition_{ready,memory_pressure,disk_pressure,pid_pressure}`
+  (`receivers.k8sCluster.allocatableTypes` / `nodeConditions`; the receiver's
+  own defaults are none and Ready only), so utilisation can be shown against
+  what pods may use. `receivers.k8sCluster.collectionInterval` (30s).
 
 ### Changed
+- **Helm chart: `k8s_cluster` no longer stamps `container.id`.** It changes on
+  every container restart, so `k8s_container_restarts` and the other container
+  series split into one series per container instance; namespace, pod and
+  container name identify the container.
 - **Helm chart: the agent's default `leansignal_agent_name` is the cluster
   name** (was the node name, which changed whenever the pod moved), and its
   `host_name` is pinned to the cluster name (was the pod name, which changed on

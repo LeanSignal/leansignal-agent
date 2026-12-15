@@ -273,8 +273,18 @@ receivers:
     # Largest OTLP/gRPC message the receiver accepts, in MiB (gRPC's default is
     # 4). Edge agents forwarding batched logs/metrics need the headroom.
     maxRecvMsgSizeMiB: 16
+  # Cluster-wide state from the API server (nodes, pods, workloads, quotas),
+  # collected once per cluster by this agent.
   k8sCluster:
     enabled: true
+    collectionInterval: 30s
+    # Node allocatable resources to report as k8s_node_allocatable_* (the
+    # receiver's own default is none): utilisation against what pods can use.
+    allocatableTypes: [cpu, memory, ephemeral-storage, pods]
+    # One k8s_node_condition_<snake_case> gauge per entry (1 True, 0 False,
+    # -1 Unknown). NetworkUnavailable is left out: many CNIs never set it, and
+    # an absent condition reports -1 forever.
+    nodeConditions: [Ready, MemoryPressure, DiskPressure, PIDPressure]
   kubeletStats:
     enabled: true
   # Loki push protocol (promtail/alloy-style shippers) for the logs/all pipeline.
