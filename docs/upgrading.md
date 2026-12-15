@@ -63,8 +63,15 @@ Bump the chart's `appVersion` (the agent image) and upgrade — the bundled
 VictoriaMetrics StatefulSet + PVC are untouched:
 ```bash
 helm upgrade leansignal-agent oci://ghcr.io/leansignal/charts/leansignal-agent \
-  --version <chart-version> --reuse-values
+  -n leansignal --version <chart-version> --reset-then-reuse-values
 ```
+`--reset-then-reuse-values` (Helm >= 3.14) keeps your values on top of the
+**new** chart's defaults; plain `--reuse-values` keeps the old chart's defaults
+too, so whatever a new version adds stays missing. Chart **0.10** adds the
+per-node collector (kubelet and host metrics, pod logs): label the namespace
+Pod Security `privileged` before upgrading if you want host metrics and pod
+logs, and remove any pod-log or `hostmetrics` DaemonSet you already run into the
+agent. Details: [Install on Kubernetes → Upgrading](install-kubernetes.md#upgrading).
 
 ---
 

@@ -56,10 +56,11 @@ different hosts stay distinct in the shared central store:
 
 | Label | Source |
 |-------|--------|
-| `leansignal_agent_name` | `LEANSIGNAL_AGENT_NAME` (the `resource` processor stamps `leansignal.agent.name`) |
-| `host_name` | the `resourcedetection` processor (`host.name`) |
+| `leansignal_agent_name` | `LEANSIGNAL_AGENT_NAME` (the `resource` processor stamps `leansignal.agent.name`). Helm: `leansignal.agentName`, else the cluster name; node collectors `<cluster>/<node>` |
+| `host_name` | the `resourcedetection` processor (`host.name`). Helm: the cluster name on the agent pod, the node name on node collectors |
 | `os_type` | the `resourcedetection` processor (`os.type`) |
-| `leansignal_mode` | `central` or `edge` (the `resource` processor) |
+| `leansignal_mode` | `central` or `edge` (the `resource` processor); Helm node collectors are `edge` |
+| `k8s_cluster_name` | Helm only: `clusterName` (`k8s.cluster.name`), on what the cluster produces itself — never on data a central receives from other clusters or hosts |
 
 The labels are produced by promoting resource attributes with
 `resource_to_telemetry_conversion` on the remote-write exporters. Self-telemetry
@@ -67,6 +68,7 @@ The labels are produced by promoting resource attributes with
 stamps these with `action: insert` (not `upsert`), so identity that **edge** agents
 already put on forwarded data is **preserved** rather than overwritten — that's how
 `leansignal_mode=edge` / the edge's `leansignal_agent_name` survive the hop through the central.
+A Helm edge release inserts too, so node collectors forwarding through it keep theirs.
 
 ## Edge controller settings
 
@@ -124,9 +126,11 @@ traces pipelines run in **central** mode only.
 
 Host installs default to `otlp` (gRPC `4317`, HTTP `4318` — carrying metrics,
 logs, **and** traces) + a `loki` push receiver (HTTP `3500`, gRPC `3600`, for
-promtail/Alloy-style shippers) + `hostmetrics`. On Kubernetes the chart enables
-`otlp`, `loki`, `k8s_cluster`, and `kubeletstats` (toggle via `receivers.*`
-values). Because this is a full Collector Contrib build, you can add any upstream
+promtail/Alloy-style shippers) + `hostmetrics`. On Kubernetes the chart's agent
+pod enables `otlp`, `loki` and `k8s_cluster` (toggle via `receivers.*` values),
+and a node collector DaemonSet runs `kubeletstats`, `hostmetrics` and `filelog`
+(pod logs) on every node (`nodeCollector.*`; with it off, the agent runs
+`kubeletstats` for its own node only). Because this is a full Collector Contrib build, you can add any upstream
 receiver/processor/exporter by editing the config.
 
 Host installs run **one** config file — everything the agent runs is in

@@ -92,15 +92,23 @@ derived (domain defaults to `eu11.leansignal.io`; override with
 `--set leansignal.domain=…`).
 
 ```bash
+kubectl create namespace leansignal
+kubectl label namespace leansignal pod-security.kubernetes.io/enforce=privileged
 helm upgrade --install leansignal-agent \
   oci://ghcr.io/leansignal/charts/leansignal-agent \
-  --namespace leansignal --create-namespace \
+  --namespace leansignal \
   --set leansignal.tenant="YOUR_TENANT" \
   --set leansignal.agentKey.value="YOUR_KEY" \
+  --set clusterName="prod-eu1" \
   --set victoria-metrics-single.enabled=true
 ```
 
-`leansignal.agentName` sets the `leansignal_agent_name` label (defaults to the node name).
+Besides the agent, the chart runs a **node collector** on every node (kubelet
+and host metrics, container logs) that forwards to it — no agent key, no extra
+agent. The namespace label lets it mount the host paths it reads; without it
+(namespace enforcing `baseline`/`restricted`) it collects kubelet metrics only.
+`clusterName` becomes `k8s_cluster_name`; `leansignal.agentName` sets the
+agent's `leansignal_agent_name` (defaults to the cluster name).
 See [docs/install-kubernetes.md](docs/install-kubernetes.md).
 
 ### Linux / macOS
@@ -147,10 +155,12 @@ roll back automatically if the service doesn't come back healthy. Full guide:
 
 ```bash
 helm upgrade leansignal-agent oci://ghcr.io/leansignal/charts/leansignal-agent \
-  --version <chart-version> --reuse-values
+  -n leansignal --version <chart-version> --reset-then-reuse-values
 ```
 
 Bumps the agent image; the co-located store StatefulSets + PVCs are retained.
+Use `--reset-then-reuse-values`, not `--reuse-values`, so a new chart's
+defaults apply (0.10's node collector would otherwise stay off).
 
 ### Linux / macOS
 
