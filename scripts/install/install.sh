@@ -311,8 +311,8 @@ if [ "$MODE" = edge ]; then SRC_CONFIG="$tmp/config/config-edge.yaml"; else SRC_
 # Co-located store logs -> the agent's logs pipeline. Platform-specific: Linux
 # reads journald, macOS tails the daemons' log files (the journald receiver is
 # Linux-only and would stop the collector booting anywhere else). Only in
-# central mode with at least one local store — the edge config has no logs/all
-# pipeline and no stores to read.
+# central mode with at least one local store — an edge install has no stores
+# to read.
 STORE_LOGS=0
 if [ "$MODE" = central ] && { [ "$INSTALL_VM" -eq 1 ] || [ "$INSTALL_LOKI" -eq 1 ] || [ "$INSTALL_TEMPO" -eq 1 ]; }; then
   STORE_LOGS=1

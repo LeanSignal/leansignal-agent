@@ -150,9 +150,11 @@ localVM:
   # Leave empty to derive it from writeEndpoint / the bundled subchart.
   queryEndpoint: ""
 
-# Logs pipelines (demand-driven logging; central mode only). The agent writes
-# every log stream to a local Loki (short window) and forwards only the demanded
-# streams to the tenant Loki.
+# Logs pipelines (demand-driven logging). The central agent writes every log
+# stream to a local Loki (short window) and forwards only the demanded streams to
+# the tenant Loki. In edge mode this instead forwards logs (the agent's own and
+# OTLP logs from apps) to the central agent - turn it off on the edge too if the
+# central runs with logs.enabled=false, or every batch is refused there.
 logs:
   enabled: true
   # Advanced: pin the tenant logs-ingest BASE URL (the exporter appends
@@ -196,9 +198,10 @@ localLoki:
   # here. Leave empty to derive it from writeEndpoint / the bundled service.
   queryEndpoint: ""
 
-# Traces pipelines (demand-driven tracing; central mode only). The agent writes
-# every span to a local Tempo (short window) and forwards only the demanded
-# resources' spans to the tenant Tempo.
+# Traces pipelines (demand-driven tracing). The central agent writes every span
+# to a local Tempo (short window) and forwards only the demanded resources'
+# spans to the tenant Tempo. In edge mode this instead forwards spans to the
+# central agent (same caveat as logs.enabled above).
 traces:
   enabled: true
   # Advanced: pin the tenant traces-ingest BASE URL (the exporter appends

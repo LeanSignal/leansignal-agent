@@ -36,6 +36,20 @@ All notable changes to this project are documented here. The format is based on
   `LEANSIGNAL_AGENT_KEY` env var are now rendered only if a key is given;
   central mode still requires one. `k8s-install.sh` accepts `--central-url`
   without `--agent-key` accordingly. (The host installers are unchanged.)
+- **Edge mode no longer loses its own logs and traces** (Helm chart and the
+  host edge config). An edge agent exports its self-telemetry — metrics, logs
+  and spans — to its own loopback OTLP receiver, but its config had only a
+  metrics pipeline, so the receiver answered `Unimplemented … LogsService` /
+  `TraceService`: the edge's logs never reached the central agent (only stderr),
+  and neither did OTLP logs or traces sent to the edge by apps. Edge mode now
+  has `logs/all` and `traces/all` pipelines forwarding to the central agent
+  (on Helm gated by `logs.enabled` / `traces.enabled`, which now mean "forward"
+  in edge mode). The chart also stops exporting self-telemetry logs/traces
+  when no pipeline takes them (e.g. a central with `logs.enabled=false`), so
+  those logs go to stderr only instead of failing every batch. **Upgrading an
+  edge** starts shipping its logs and spans to the central: if the central runs
+  with `logs.enabled=false` (or `traces.enabled=false`), set the same on the
+  edge release, or the central refuses every batch.
 
 ## [0.9.0] - 2026-09-10
 ### Changed

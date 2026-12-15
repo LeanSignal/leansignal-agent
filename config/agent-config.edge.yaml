@@ -90,14 +90,24 @@ service:
       receivers: [otlp, hostmetrics]
       processors: [resourcedetection, resource, batch]
       exporters: [otlp/central]
+    # Logs and spans - the agent's own (service.telemetry below) and OTLP from
+    # local apps. Without these the loopback receiver rejected them with
+    # Unimplemented LogsService/TraceService and they were lost.
+    logs/all:
+      receivers: [otlp]
+      processors: [resourcedetection, resource, batch]
+      exporters: [otlp/central]
+    traces/all:
+      receivers: [otlp]
+      processors: [resourcedetection, resource, batch]
+      exporters: [otlp/central]
 
   telemetry:
     # SELF-MONITORING. The collector's OWN telemetry — metrics, logs AND traces —
     # is pushed via OTLP to the agent's own loopback OTLP receiver (127.0.0.1:4317).
-    # It then flows through the same */all pipelines as everything else: written in
-    # full to the local store (queryable via "Available") and forwarded to the
-    # tenant only when demanded ("Stored"). The agent's own service.name is
-    # "leansignal-agent".
+    # It then flows through the same */all pipelines as everything else, i.e. on
+    # to the central agent, which stores and forwards it like its own. The
+    # agent's own service.name is "leansignal-agent".
     #
     # Logs ALSO keep going to stderr/journald (adding OTLP does not silence the
     # console). `metrics.level: detailed` adds the gRPC/HTTP latency histograms on

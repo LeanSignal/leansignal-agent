@@ -2,6 +2,10 @@
 {{- $mode := include "leansignal-agent.mode" . }}
 {{- $logs := and .Values.logs.enabled (eq $mode "central") }}
 {{- $traces := and .Values.traces.enabled (eq $mode "central") }}
+{{- /* Edge mode forwards logs/traces (its own self-telemetry + OTLP from apps)
+       to the central agent as-is; it needs only the otlp receiver for that. */}}
+{{- $edgeLogs := and .Values.logs.enabled (eq $mode "edge") .Values.receivers.otlp.enabled }}
+{{- $edgeTraces := and .Values.traces.enabled (eq $mode "edge") .Values.receivers.otlp.enabled }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -348,6 +352,21 @@ data:
     {{- else }}
           processors: [memory_limiter, transform/component_ids, resourcedetection, resource, batch]
           exporters: [otlp/central]
+    {{- if $edgeLogs }}
+        # Without these the edge's own logs/spans (service.telemetry below) hit
+        # the loopback receiver with no pipeline for them and were rejected
+        # (Unimplemented LogsService), as were OTLP logs/traces from apps.
+        logs/all:
+          receivers: [otlp]
+          processors: [memory_limiter, resourcedetection, resource, batch]
+          exporters: [otlp/central]
+    {{- end }}
+    {{- if $edgeTraces }}
+        traces/all:
+          receivers: [otlp]
+          processors: [memory_limiter, resourcedetection, resource, batch]
+          exporters: [otlp/central]
+    {{- end }}
     {{- end }}
       telemetry:
         # SELF-MONITORING. The collector's OWN telemetry — metrics, logs AND
@@ -355,7 +374,9 @@ data:
         # (127.0.0.1:4317), flowing through the same */all pipelines as everything
         # else: full to the local store ("Available"), forwarded to the tenant only
         # when demanded ("Stored"). service.name is "leansignal-agent". Logs also
-        # keep going to stderr for `kubectl logs`.
+        # keep going to stderr for `kubectl logs`. Logs/traces are exported only
+        # when a pipeline exists to receive them: otherwise the loopback receiver
+        # answers Unimplemented and they would just fail (stderr still has logs).
         metrics:
           level: detailed
           readers:
@@ -367,12 +388,15 @@ data:
                     endpoint: http://127.0.0.1:4317
         logs:
           level: {{ .Values.logLevel }}
+    {{- if or $logs $edgeLogs }}
           processors:
             - batch:
                 exporter:
                   otlp:
                     protocol: grpc
                     endpoint: http://127.0.0.1:4317
+    {{- end }}
+    {{- if or $traces $edgeTraces }}
         traces:
           processors:
             - batch:
@@ -380,4 +404,5 @@ data:
                   otlp:
                     protocol: grpc
                     endpoint: http://127.0.0.1:4317
+    {{- end }}
 {{- end }}
