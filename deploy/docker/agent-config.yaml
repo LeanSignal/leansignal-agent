@@ -13,6 +13,9 @@ extensions:
     local_vm_query_url: "http://victoriametrics:8428"  # UI edit-mode queries tunnel here
     local_loki_query_url: "http://loki:3100"           # UI edit-mode LOG queries tunnel here
     local_tempo_query_url: "http://tempo:3200"         # UI edit-mode TRACE queries tunnel here
+    # Config edits from the LeanSignal app stay off (the default): this file is
+    # mounted read-only into the container anyway, so edit it here and restart.
+    remote_config_write: false
 
   # Pause-on-limit valves for the tenant ingest exporters (wired via their
   # `auth` slots): a 403 from the ingest edge (ingest limit exceeded) pauses

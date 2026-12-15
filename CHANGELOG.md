@@ -6,6 +6,29 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 ### Security
+- **Editing an agent's config from the LeanSignal app is now opt-in
+  (`remote_config_write` defaults to `false`).** A config edit can point a
+  receiver at any file the agent can read and export it, so with the old
+  default of `true` anyone able to act as a tenant admin, or a compromised
+  control plane, could read files on every host running the agent, and host
+  installs ran it as root. Reading the config in the app is unchanged. The
+  shipped host config now states `remote_config_write: false` explicitly. The
+  agent logs at startup whether edits are accepted, and warns when they are
+  enabled while it runs as root. The app already shows a disabled agent's
+  config read-only, with the setting to change.
+  - **Upgrading:** a config that never set the key relied on the old default,
+    so after upgrading the agent binary, editing from the app stops until you
+    add `remote_config_write: true` under `leansignal_edge_controller`. The
+    upgrade scripts print this, and `--allow-remote-config` /
+    `-AllowRemoteConfig` adds it for you.
+  - **Helm:** `config.writable: true` keeps working unchanged. The chart now
+    renders `remote_config_write` from it, and passes
+    `--set=extensions.leansignal_edge_controller.remote_config_write=true` so
+    a PVC seeded by an older chart, or an `existingConfigMap`, stays editable.
+    The default (`writable: false`) is unaffected: a ConfigMap mount was never
+    writable.
+  - **Docker compose:** the example config sets it to `false` explicitly. Its
+    config is a read-only bind mount, so nothing changes in practice.
 - **`get_diagnosis` no longer writes its cache dumps through a shared,
   predictable `/tmp` path.** The three YAML dumps went to
   `/tmp/leansignal-agent/<fixed name>` with a plain create-and-write, as root

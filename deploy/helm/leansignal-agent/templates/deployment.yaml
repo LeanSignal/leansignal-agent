@@ -99,7 +99,16 @@ spec:
           securityContext:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          args: ["--config", "/etc/leansignal-agent/config.yaml"]
+          args:
+            - --config
+            - /etc/leansignal-agent/config.yaml
+            {{- if and .Values.config.writable (eq (include "leansignal-agent.mode" .) "central") }}
+            # The agent's remote_config_write defaults to off. A config seeded
+            # into the PVC by an older chart (or from an existingConfigMap) does
+            # not set it, so this flag keeps config.writable the one switch that
+            # turns editing on.
+            - --set=extensions.leansignal_edge_controller.remote_config_write=true
+            {{- end }}
           ports:
             - { name: otlp-grpc, containerPort: 4317 }
             - { name: otlp-http, containerPort: 4318 }

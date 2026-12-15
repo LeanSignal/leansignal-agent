@@ -1012,7 +1012,7 @@ type ConfigSnapshot struct {
 	// Path of the file UpdateConfig writes when it does not name one.
 	PrimaryPath string `protobuf:"bytes,2,opt,name=primary_path,json=primaryPath,proto3" json:"primary_path,omitempty"`
 	// Whether the agent accepts remote config writes at all
-	// (`remote_config_write` on the edge-controller extension, default true).
+	// (`remote_config_write` on the edge-controller extension, default false).
 	WriteEnabled bool `protobuf:"varint,3,opt,name=write_enabled,json=writeEnabled,proto3" json:"write_enabled,omitempty"`
 	// Snapshot-level failure (e.g. no config sources resolvable); empty on success.
 	Error         string `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`

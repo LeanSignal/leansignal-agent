@@ -56,6 +56,12 @@ func TestParseConfigFlags(t *testing.T) {
 			want: []string{"file:/a.yaml"},
 		},
 		{
+			// The Helm chart's writable mode: a --set override is not a file.
+			name: "helm writable args",
+			args: []string{"--config", "/etc/leansignal-agent/config.yaml", "--set=extensions.leansignal_edge_controller.remote_config_write=true"},
+			want: []string{"/etc/leansignal-agent/config.yaml"},
+		},
+		{
 			name: "no config flag",
 			args: []string{"--help"},
 			want: nil,

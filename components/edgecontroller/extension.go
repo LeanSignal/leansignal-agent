@@ -117,7 +117,9 @@ func (e *edgeControllerExtension) Start(_ context.Context, _ component.Host) err
 		zap.String("endpoint", e.config.Endpoint),
 		zap.Bool("insecure", e.config.Insecure),
 		zap.Bool("agent_key_set", e.config.AgentKey != ""),
+		zap.Bool("remote_config_write", e.config.RemoteConfigWrite),
 	)
+	e.logRemoteConfigWrite(os.Geteuid())
 
 	leansignalmetricsindex.RegisterTimeseriesReceiver(e)
 
@@ -139,6 +141,24 @@ func (e *edgeControllerExtension) Start(_ context.Context, _ component.Host) err
 	go e.connectionLoop(ctx)
 
 	return nil
+}
+
+// logRemoteConfigWrite says whether config edits from the LeanSignal app will
+// be accepted, and why not. The default changed from on to off, so an upgraded
+// agent that relied on the old default must say so in its own log rather than
+// only in the UI. euid is the process's effective uid (-1 off Unix).
+func (e *edgeControllerExtension) logRemoteConfigWrite(euid int) {
+	if !e.config.RemoteConfigWrite {
+		e.logger.Info("Remote config write is disabled: the LeanSignal app shows this agent's config read-only. " +
+			"To allow edits from the app, set remote_config_write: true on the leansignal_edge_controller extension and restart the agent.")
+
+		return
+	}
+
+	if euid == 0 {
+		e.logger.Warn("Remote config write is enabled while the agent runs as root: a config saved from the LeanSignal app " +
+			"can read any file on this host. Run the agent as an unprivileged user, or set remote_config_write: false.")
+	}
 }
 
 // Shutdown stops the extension.
