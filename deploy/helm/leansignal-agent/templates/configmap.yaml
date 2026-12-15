@@ -6,6 +6,7 @@
        to the central agent as-is; it needs only the otlp receiver for that. */}}
 {{- $edgeLogs := and .Values.logs.enabled (eq $mode "edge") .Values.receivers.otlp.enabled }}
 {{- $edgeTraces := and .Values.traces.enabled (eq $mode "edge") .Values.receivers.otlp.enabled }}
+{{- $cluster := include "leansignal-agent.clusterName" . }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -134,18 +135,47 @@ data:
         system:
           hostname_sources: [os]
         override: false
-      # Stamp the operator-chosen agent name (Values.leansignal.agentName, else the
-      # node name) and the deployment mode. Promoted to the leansignal_agent_name / leansignal_mode labels.
-      # central uses insert (preserve identity edge agents already stamped on
-      # forwarded data); edge uses upsert (it is the origin stamping its own).
+      # Stamp the agent name (leansignal.agentName, else the cluster name) and
+      # the deployment mode, promoted to the leansignal_agent_name /
+      # leansignal_mode labels. insert, in both modes: data that already carries
+      # them was stamped by the collector that produced it (an edge agent
+      # forwarding through this one) and keeps that identity.
       resource:
         attributes:
           - key: leansignal.agent.name
             value: "${env:LEANSIGNAL_AGENT_NAME}"
-            action: {{ if eq $mode "central" }}insert{{ else }}upsert{{ end }}
+            action: insert
           - key: leansignal.mode
             value: {{ $mode }}
-            action: {{ if eq $mode "central" }}insert{{ else }}upsert{{ end }}
+            action: insert
+    {{- if eq $mode "edge" }}
+          # An edge release receives only from its own cluster: apps there
+          # and its own telemetry get the name here.
+          - key: k8s.cluster.name
+            value: {{ $cluster | quote }}
+            action: insert
+    {{- else }}
+      # The cluster name goes on what this agent produces itself (k8s_cluster,
+      # its own telemetry, local-store scrapes, apps in this cluster sending
+      # OTLP straight here) - recognisable by the leansignal.mode=central the
+      # resource processor just inserted. Data forwarded by edge agents
+      # carries leansignal.mode=edge and its own cluster name (or none, for
+      # hosts): never relabel another cluster's data with ours.
+      transform/cluster_name:
+        error_mode: ignore
+        metric_statements:
+          - context: resource
+            statements:
+              - set(resource.attributes["k8s.cluster.name"], "{{ $cluster }}") where resource.attributes["k8s.cluster.name"] == nil and resource.attributes["leansignal.mode"] == "central"
+        log_statements:
+          - context: resource
+            statements:
+              - set(resource.attributes["k8s.cluster.name"], "{{ $cluster }}") where resource.attributes["k8s.cluster.name"] == nil and resource.attributes["leansignal.mode"] == "central"
+        trace_statements:
+          - context: resource
+            statements:
+              - set(resource.attributes["k8s.cluster.name"], "{{ $cluster }}") where resource.attributes["k8s.cluster.name"] == nil and resource.attributes["leansignal.mode"] == "central"
+    {{- end }}
       batch:
         send_batch_size: 5000
         timeout: 1s
@@ -340,7 +370,7 @@ data:
     {{- if eq $mode "central" }}
           # transform/component_ids sits BEFORE the tracker so the metric index
           # (reported up the control stream) also sees the collapsed IDs.
-          processors: [memory_limiter, transform/component_ids, resourcedetection, resource, leansignalmetrics_tracker, batch]
+          processors: [memory_limiter, transform/component_ids, resourcedetection, resource, transform/cluster_name, leansignalmetrics_tracker, batch]
           exporters: [prometheusremotewrite/local, forward/demand_filter]
         metrics/filtered:
           receivers: [forward/demand_filter]
@@ -350,7 +380,7 @@ data:
         # Everything: written to the local Loki in full, and forwarded on.
         logs/all:
           receivers: [{{ include "leansignal-agent.logsReceivers" . }}]
-          processors: [memory_limiter, resourcedetection, resource, batch]
+          processors: [memory_limiter, resourcedetection, resource, transform/cluster_name, batch]
           exporters: [otlphttp/loki_local, forward/log_demand_filter]
         # Only demanded log streams reach the tenant Loki.
         logs/filtered:
@@ -362,7 +392,7 @@ data:
         # Everything: written to the local Tempo in full, and forwarded on.
         traces/all:
           receivers: [otlp]
-          processors: [memory_limiter, resourcedetection, resource, batch]
+          processors: [memory_limiter, resourcedetection, resource, transform/cluster_name, batch]
           exporters: [otlphttp/tempo_local, forward/trace_demand_filter]
         # Only demanded resources' spans reach the tenant Tempo.
         traces/filtered:

@@ -5,6 +5,34 @@ All notable changes to this project are documented here. The format is based on
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Added
+- **Helm chart: `clusterName`**, stamped as the `k8s.cluster.name` resource
+  attribute (label `k8s_cluster_name`, also a Loki stream label). Empty, it
+  defaults to `leansignal.agentName` (characters other than letters, digits,
+  `.`, `_`, `-` become `-`), else the release name — it is never empty. A
+  central agent stamps it **only on what it produces itself** (`k8s_cluster`,
+  its own telemetry, the local-store scrapes, apps sending OTLP straight to
+  it): data forwarded by edge agents keeps its own cluster name, or none for
+  hosts, instead of being relabelled with the central's. An edge release stamps
+  it on everything it forwards (it only receives from its own cluster).
+  `k8s-install.sh --cluster-name`; names must be up to 63 letters, digits,
+  `.`, `_` or `-`.
+
+### Changed
+- **Helm chart: the agent's default `leansignal_agent_name` is the cluster
+  name** (was the node name, which changed whenever the pod moved), and its
+  `host_name` is pinned to the cluster name (was the pod name, which changed on
+  every rollout and re-keyed every `k8s_cluster` series). Installs that set
+  `leansignal.agentName` (e.g. through `k8s-install.sh`) keep their agent name.
+  Either way this is a one-time series identity change for `host_name` (and
+  `leansignal_agent_name` where it was the node name): adjust alerts or
+  dashboards that filter on the old values.
+- **Helm chart: an edge release keeps the identity of the data it forwards.**
+  Its `resource` processor used `upsert` for `leansignal.agent.name` and
+  `leansignal.mode`, overwriting what another collector forwarding through it
+  had stamped; it now uses `insert`, like the central (for its own data the
+  two are equivalent).
+
 ### Fixed
 - **Helm chart: the agent Service no longer sends OTLP/HTTP to the local
   Tempo.** Its selector was only `app.kubernetes.io/name` + `instance`, which

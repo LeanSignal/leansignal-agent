@@ -17,6 +17,9 @@ OTLP endpoints (in-cluster):
 Check status:
   kubectl -n {{ .Release.Namespace }} logs -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=agent -f
 
+Cluster name:   {{ include "leansignal-agent.clusterName" . }}{{ if not .Values.clusterName }} (from {{ if .Values.leansignal.agentName }}leansignal.agentName{{ else }}the release name{{ end }}; set clusterName to choose){{ end }}
+                stamped as k8s_cluster_name on what this cluster produces.
+
 {{- if not (index .Values "victoria-metrics-single" "enabled") }}
 
 NOTE: the bundled local VictoriaMetrics is disabled. Either enable it

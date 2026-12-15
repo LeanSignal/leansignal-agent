@@ -194,3 +194,27 @@ central
 {{- end -}}
 {{- end -}}
 
+{{/* ───────────── Cluster identity ───────────── */}}
+
+{{/* Effective cluster name, never empty: clusterName (validated), else
+     leansignal.agentName reduced to the same safe characters, else the release
+     name. The value lands in YAML, OTTL, env vars and OTEL_RESOURCE_ATTRIBUTES
+     unescaped, so it must stay within [A-Za-z0-9._-]. */}}
+{{- define "leansignal-agent.clusterName" -}}
+{{- $c := .Values.clusterName | default "" | toString -}}
+{{- if $c -}}
+{{- if not (regexMatch "^[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$" $c) -}}
+{{- fail (printf "clusterName %q: use up to 63 letters, digits, '.', '_' or '-', starting and ending with a letter or digit" $c) -}}
+{{- end -}}
+{{- else -}}
+{{- $c = regexReplaceAll "[^A-Za-z0-9._-]+" (.Values.leansignal.agentName | default "" | toString) "-" | trunc 63 -}}
+{{- $c = regexReplaceAll "^[^A-Za-z0-9]+|[^A-Za-z0-9]+$" $c "" -}}
+{{- end -}}
+{{- $c | default .Release.Name -}}
+{{- end -}}
+
+{{/* The agent's leansignal_agent_name: leansignal.agentName, else the cluster
+     name. (Was the node name, which changed whenever the pod moved.) */}}
+{{- define "leansignal-agent.centralAgentName" -}}
+{{- .Values.leansignal.agentName | default (include "leansignal-agent.clusterName" .) -}}
+{{- end -}}

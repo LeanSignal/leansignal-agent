@@ -113,15 +113,14 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
-            # agent_name label source: explicit value, else the node name.
+            # leansignal_agent_name: leansignal.agentName, else the cluster name.
             - name: LEANSIGNAL_AGENT_NAME
-              {{- if .Values.leansignal.agentName }}
-              value: {{ .Values.leansignal.agentName | quote }}
-              {{- else }}
-              valueFrom:
-                fieldRef:
-                  fieldPath: spec.nodeName
-              {{- end }}
+              value: {{ include "leansignal-agent.centralAgentName" . | quote }}
+            # A stable host.name (the env detector runs before the system one,
+            # which would report the POD name - new on every rollout, re-keying
+            # every k8s_cluster series). Only fills in data without a host.name.
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: {{ printf "host.name=%s" (include "leansignal-agent.clusterName" .) | quote }}
             # The backend hosts are resolved by the ${leansignal:...} config
             # provider from the tenant slug. It calls control-center's
             # /resolve_tenant at startup to learn the region, UNLESS a region is

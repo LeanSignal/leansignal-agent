@@ -27,8 +27,9 @@ leansignal:
   # sensible built-in defaults (https://cc.leansignal.io + the public token).
   ccUrl: ""
   resolveAat: ""
-  # Human-friendly name for this agent; becomes the agent_name label on every
-  # metric. Leave empty to default to the Kubernetes node name (spec.nodeName).
+  # Human-friendly name for this agent; becomes the leansignal_agent_name label
+  # on everything it sends. Leave empty to use the cluster name (clusterName
+  # below).
   agentName: ""
   # Deployment mode: "central" (default - full pipeline: local VM, tracker, demand
   # filter, dataplane, control channel) or "edge" (a lightweight OTLP forwarder to
@@ -51,6 +52,16 @@ leansignal:
     # ...or reference an existing Secret you manage.
     existingSecret: ""
     existingSecretKey: agent-key
+
+# Name of this Kubernetes cluster, e.g. "prod-eu1". Stamped as the
+# k8s.cluster.name resource attribute (label k8s_cluster_name, also a Loki
+# stream label) on what this cluster's agent produces itself - never on data
+# a central agent receives from other clusters or hosts, which name
+# themselves. It is the instance filter of the Kubernetes
+# integration. Empty: leansignal.agentName (characters other than letters,
+# digits, '.', '_' and '-' become '-'), else the release name - never empty.
+# Up to 63 letters, digits, '.', '_' or '-', starting and ending alphanumeric.
+clusterName: ""
 
 # Collector config source. By default the chart renders the config into a
 # ConfigMap from the values above (survives pod redeploys and image upgrades).
