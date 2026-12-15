@@ -19,6 +19,14 @@ All notable changes to this project are documented here. The format is based on
   OTLP clients retry. The chart's NOTES and the docs now select the collector
   pod by that label for `kubectl logs`, since `logs deploy/…` could also land on
   the Loki or Tempo pod.
+- **Helm chart: the agent's ClusterRole no longer grants `nodes/proxy`.** No
+  receiver the chart configures uses it — `kubeletstats` reads
+  `/stats/summary`, which needs only `nodes/stats` — yet it opens the whole
+  kubelet API to the agent's ServiceAccount, including exec/attach into any pod
+  on the node, and GKE Autopilot does not allow granting it at all. If a
+  hand-managed config enables `kubeletstats` options that call the kubelet's
+  `/pods` endpoint (`extra_metadata_labels`, the `*_utilization` metrics),
+  grant `nodes/proxy` yourself.
 
 ## [0.9.0] - 2026-09-10
 ### Changed

@@ -6,7 +6,10 @@ metadata:
   labels:
     {{- include "leansignal-agent.labels" . | nindent 4 }}
 rules:
-  # k8s_cluster receiver
+  # k8s_cluster receiver, plus nodes/stats for kubeletstats (/stats/summary).
+  # No nodes/proxy: nothing here uses it, and it is far broader than it looks -
+  # it reaches the whole kubelet API (exec/attach into any pod on the node), and
+  # GKE Autopilot does not allow granting it.
   - apiGroups: [""]
     resources:
       - events
@@ -15,7 +18,6 @@ rules:
       - nodes
       - nodes/spec
       - nodes/stats
-      - nodes/proxy
       - pods
       - pods/status
       - replicationcontrollers
