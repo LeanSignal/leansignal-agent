@@ -66,6 +66,9 @@ data:
         {{- /* hasKey: an explicit [] must stay [] (| default would refill it). */}}
         allocatable_types_to_report: {{ ternary $k8sc.allocatableTypes (list "cpu" "memory" "ephemeral-storage" "pods") (hasKey $k8sc "allocatableTypes") | toJson }}
         node_conditions_to_report: {{ ternary $k8sc.nodeConditions (list "Ready" "MemoryPressure" "DiskPressure" "PIDPressure") (hasKey $k8sc "nodeConditions") | toJson }}
+        {{- if include "leansignal-agent.openshift" . }}
+        distribution: openshift
+        {{- end }}
         # container.id changes with every container restart, which split
         # k8s_container_restarts into one series per container instance;
         # namespace/pod/container name identify the container anyway.
@@ -73,7 +76,8 @@ data:
           container.id:
             enabled: false
     {{- end }}
-    {{- if .Values.receivers.kubeletStats.enabled }}
+    {{- if include "leansignal-agent.legacyKubeletStats" . }}
+      # Legacy: this agent's own node only. Off while the node collector runs.
       kubeletstats:
         collection_interval: 15s
         auth_type: serviceAccount
@@ -148,8 +152,8 @@ data:
       # Stamp the agent name (leansignal.agentName, else the cluster name) and
       # the deployment mode, promoted to the leansignal_agent_name /
       # leansignal_mode labels. insert, in both modes: data that already carries
-      # them was stamped by the collector that produced it (an edge agent
-      # forwarding through this one) and keeps that identity.
+      # them was stamped by the collector that produced it - a node collector,
+      # or an edge agent forwarding through this one - and keeps that identity.
       resource:
         attributes:
           - key: leansignal.agent.name
@@ -159,8 +163,9 @@ data:
             value: {{ $mode }}
             action: insert
     {{- if eq $mode "edge" }}
-          # An edge release receives only from its own cluster: apps there
-          # and its own telemetry get the name here.
+          # An edge release receives only from its own cluster (its node
+          # collectors stamp the name themselves; apps and its own telemetry
+          # get it here).
           - key: k8s.cluster.name
             value: {{ $cluster | quote }}
             action: insert
@@ -168,9 +173,9 @@ data:
       # The cluster name goes on what this agent produces itself (k8s_cluster,
       # its own telemetry, local-store scrapes, apps in this cluster sending
       # OTLP straight here) - recognisable by the leansignal.mode=central the
-      # resource processor just inserted. Data forwarded by edge agents
-      # carries leansignal.mode=edge and its own cluster name (or none, for
-      # hosts): never relabel another cluster's data with ours.
+      # resource processor just inserted. Data forwarded by edge agents and
+      # node collectors carries leansignal.mode=edge and its own cluster name
+      # (or none, for hosts): never relabel another cluster's data with ours.
       transform/cluster_name:
         error_mode: ignore
         metric_statements:

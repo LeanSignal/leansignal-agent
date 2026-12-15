@@ -86,9 +86,15 @@ central
 {{- $r := list -}}
 {{- if .Values.receivers.otlp.enabled -}}{{- $r = append $r "otlp" -}}{{- end -}}
 {{- if .Values.receivers.k8sCluster.enabled -}}{{- $r = append $r "k8s_cluster" -}}{{- end -}}
-{{- if .Values.receivers.kubeletStats.enabled -}}{{- $r = append $r "kubeletstats" -}}{{- end -}}
+{{- if include "leansignal-agent.legacyKubeletStats" . -}}{{- $r = append $r "kubeletstats" -}}{{- end -}}
 {{- if and (eq (include "leansignal-agent.mode" .) "central") .Values.localStores.scrape.enabled -}}{{- $r = append $r "prometheus/localstores" -}}{{- end -}}
 {{- join ", " $r -}}
+{{- end -}}
+
+{{/* The agent's own (single-node) kubeletstats: only while no node collector
+     scrapes every kubelet - both would collect the agent's node twice. */}}
+{{- define "leansignal-agent.legacyKubeletStats" -}}
+{{- if and .Values.receivers.kubeletStats.enabled (not (include "leansignal-agent.nodeCollector.enabled" .)) -}}true{{- end -}}
 {{- end -}}
 
 {{/* host:port scrape targets for the co-located stores' own /metrics pages —
@@ -214,7 +220,256 @@ central
 {{- end -}}
 
 {{/* The agent's leansignal_agent_name: leansignal.agentName, else the cluster
-     name. (Was the node name, which changed whenever the pod moved.) */}}
+     name. (Was the node name, which moved with the pod and now names that
+     node's collector instead.) */}}
 {{- define "leansignal-agent.centralAgentName" -}}
 {{- .Values.leansignal.agentName | default (include "leansignal-agent.clusterName" .) -}}
+{{- end -}}
+
+{{/* In-cluster OTLP/gRPC address of this release's agent Service. */}}
+{{- define "leansignal-agent.otlpServiceEndpoint" -}}
+{{- printf "%s.%s.svc:%v" (include "leansignal-agent.fullname" .) .Release.Namespace .Values.service.otlpGRPCPort -}}
+{{- end -}}
+
+{{/* ───────────── OpenShift ───────────── */}}
+
+{{- define "leansignal-agent.openshift" -}}
+{{- if (.Values.openshift | default dict).enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/* A pod securityContext as YAML. On OpenShift the fixed uid/gid/fsGroup are
+     dropped: the default restricted-v2 SCC only admits ids from the
+     namespace's range and assigns one itself when none is requested.
+     Usage: include "leansignal-agent.podSecurityContext" (dict "ctx" $ "sc" $map) */}}
+{{- define "leansignal-agent.podSecurityContext" -}}
+{{- $sc := .sc | default dict -}}
+{{- if include "leansignal-agent.openshift" .ctx -}}
+{{- $sc = omit $sc "runAsUser" "runAsGroup" "fsGroup" -}}
+{{- end -}}
+{{- with $sc -}}{{- toYaml . -}}{{- end -}}
+{{- end -}}
+
+{{/* ───────────── Node collector ───────────── */}}
+
+{{/* Built-in defaults for nodeCollector. They mirror values.yaml and fill in
+     whatever the supplied values lack: `helm upgrade --reuse-values` from 0.9.x
+     reuses the OLD chart's defaults, so `--set nodeCollector.enabled=true`
+     there yields a block with nothing but `enabled`. Keep in sync with
+     values.yaml (CI renders both ways and compares). */}}
+{{- define "leansignal-agent.nodeCollector.defaults" -}}
+enabled: true
+mode: auto
+kubeletStats:
+  enabled: true
+  collectionInterval: 30s
+  endpoint: ""
+  insecureSkipVerify: true
+  caFile: ""
+  volumes:
+    enabled: false
+hostMetrics:
+  enabled: true
+  collectionInterval: 30s
+logs:
+  enabled: true
+  excludeNamespaces: [kube-system]
+  maxLogSize: 102400
+  checkpoints:
+    enabled: true
+    hostPath: /var/lib/leansignal-agent
+  dockerContainers: false
+k8sAttributes:
+  enabled: true
+serviceAccount:
+  create: true
+  name: ""
+rbac:
+  create: true
+  kubeletProxy: false
+seLinuxType: ""
+podSecurityContext: {}
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+gomemlimit: "400MiB"
+exporter:
+  queueSizeBytes: 32000000
+existingConfigMap: ""
+priorityClassName: ""
+nodeSelector:
+  kubernetes.io/os: linux
+tolerations:
+  - operator: Exists
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: eks.amazonaws.com/compute-type
+              operator: NotIn
+              values: [fargate]
+            - key: type
+              operator: NotIn
+              values: [virtual-kubelet]
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 1
+podAnnotations: {}
+podLabels: {}
+extraEnv: []
+extraVolumes: []
+extraVolumeMounts: []
+{{- end -}}
+
+{{/* Recursive "fill in the defaults" (dict "defaults" d "values" v "atomic" list).
+     Unlike sprig's merge/mergeOverwrite, a value that is present wins even when
+     it is false, 0 or an empty list. Maps named in `atomic` are taken whole
+     (so a user's nodeSelector or resources replace the default rather than
+     being merged into it). */}}
+{{- define "leansignal-agent.fillDefaults" -}}
+{{- $out := dict -}}
+{{- $vals := .values | default dict -}}
+{{- $atomic := .atomic -}}
+{{- range $k, $d := .defaults -}}
+{{- $v := index $vals $k -}}
+{{- if kindIs "invalid" $v -}}
+{{- $_ := set $out $k $d -}}
+{{- else if and (kindIs "map" $d) (kindIs "map" $v) (not (has $k $atomic)) -}}
+{{- $_ := set $out $k (include "leansignal-agent.fillDefaults" (dict "defaults" $d "values" $v "atomic" $atomic) | fromYaml) -}}
+{{- else -}}
+{{- $_ := set $out $k $v -}}
+{{- end -}}
+{{- end -}}
+{{- range $k, $v := $vals -}}
+{{- if not (hasKey $out $k) -}}{{- $_ := set $out $k $v -}}{{- end -}}
+{{- end -}}
+{{- toYaml $out -}}
+{{- end -}}
+
+{{/* The effective nodeCollector values (YAML; read with `| fromYaml`). */}}
+{{- define "leansignal-agent.nodeCollector.values" -}}
+{{- $d := include "leansignal-agent.nodeCollector.defaults" . | fromYaml -}}
+{{- $atomic := list "nodeSelector" "affinity" "podSecurityContext" "securityContext" "resources" "updateStrategy" "podAnnotations" "podLabels" -}}
+{{- include "leansignal-agent.fillDefaults" (dict "defaults" $d "values" (.Values.nodeCollector | default dict) "atomic" $atomic) -}}
+{{- end -}}
+
+{{/* On only when the values carry a nodeCollector block at all: a
+     --reuse-values upgrade from 0.9.x has none and keeps the old behaviour. */}}
+{{- define "leansignal-agent.nodeCollector.enabled" -}}
+{{- if and (hasKey .Values "nodeCollector") (include "leansignal-agent.nodeCollector.values" . | fromYaml).enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/* Pod Security enforce level of the release namespace: the label value,
+     "none" when the namespace exists without the label, "" when it cannot be
+     read (helm template, --dry-run, GitOps renders, or a namespace that
+     `--create-namespace` has not created yet). */}}
+{{- define "leansignal-agent.nodeCollector.psaLevel" -}}
+{{- $ns := lookup "v1" "Namespace" "" .Release.Namespace -}}
+{{- if $ns -}}
+{{- dig "metadata" "labels" "pod-security.kubernetes.io/enforce" "none" $ns -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Resolved mode: "full" or "kubeletOnly". */}}
+{{- define "leansignal-agent.nodeCollector.mode" -}}
+{{- $m := (include "leansignal-agent.nodeCollector.values" . | fromYaml).mode | default "auto" -}}
+{{- if not (has $m (list "auto" "full" "kubeletOnly")) -}}
+{{- fail (printf "nodeCollector.mode %q: use auto, full or kubeletOnly" $m) -}}
+{{- end -}}
+{{- if eq $m "auto" -}}
+{{- if has (include "leansignal-agent.nodeCollector.psaLevel" .) (list "baseline" "restricted") -}}kubeletOnly{{- else -}}full{{- end -}}
+{{- else -}}
+{{- $m -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "leansignal-agent.nodeCollector.hostMetricsOn" -}}
+{{- $nc := include "leansignal-agent.nodeCollector.values" . | fromYaml -}}
+{{- if and (eq (include "leansignal-agent.nodeCollector.mode" .) "full") $nc.hostMetrics.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{- define "leansignal-agent.nodeCollector.logsOn" -}}
+{{- $nc := include "leansignal-agent.nodeCollector.values" . | fromYaml -}}
+{{- if and (eq (include "leansignal-agent.nodeCollector.mode" .) "full") $nc.logs.enabled .Values.logs.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{- define "leansignal-agent.nodeCollector.needsHostPath" -}}
+{{- if or (include "leansignal-agent.nodeCollector.hostMetricsOn" .) (include "leansignal-agent.nodeCollector.logsOn" .) -}}true{{- end -}}
+{{- end -}}
+
+{{- define "leansignal-agent.nodeCollector.fullname" -}}
+{{- printf "%s-node" (include "leansignal-agent.fullname" . | trunc 58 | trimSuffix "-") -}}
+{{- end -}}
+
+{{/* Own app.kubernetes.io/name, so neither the agent Service nor the agent
+     Deployment's (immutable) name+instance selector ever matches these pods. */}}
+{{- define "leansignal-agent.nodeCollector.selectorLabels" -}}
+app.kubernetes.io/name: {{ printf "%s-node" (include "leansignal-agent.name" .) | trunc 63 | trimSuffix "-" }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: node-collector
+{{- end -}}
+
+{{- define "leansignal-agent.nodeCollector.labels" -}}
+{{ include "leansignal-agent.nodeCollector.selectorLabels" . }}
+app.kubernetes.io/part-of: {{ include "leansignal-agent.name" . }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
+{{- if .Chart.AppVersion }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+{{- end }}
+{{- end -}}
+
+{{- define "leansignal-agent.nodeCollector.serviceAccountName" -}}
+{{- $sa := (include "leansignal-agent.nodeCollector.values" . | fromYaml).serviceAccount -}}
+{{- if $sa.create -}}
+{{- $sa.name | default (include "leansignal-agent.nodeCollector.fullname" .) -}}
+{{- else -}}
+{{- $sa.name | default "default" -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Name of the OpenShift SCC (cluster-scoped, hence the namespace prefix). */}}
+{{- define "leansignal-agent.nodeCollector.sccName" -}}
+{{- printf "%s-%s" .Release.Namespace (include "leansignal-agent.nodeCollector.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{/* Automatic pod security context, by mode. full + pod logs: uid 0, because
+     container log files are 0640 root:root (containerd and CRI-O) - with every
+     capability dropped (container securityContext) root reads them as their
+     owner and nothing more. Otherwise uid 65532 (the image's nonroot user),
+     which the "restricted" Pod Security level admits. */}}
+{{- define "leansignal-agent.nodeCollector.podSecurityContext" -}}
+{{- $nc := include "leansignal-agent.nodeCollector.values" . | fromYaml -}}
+{{- if $nc.podSecurityContext -}}
+{{- toYaml $nc.podSecurityContext -}}
+{{- else -}}
+{{- $ctx := dict "seccompProfile" (dict "type" "RuntimeDefault") -}}
+{{- if include "leansignal-agent.nodeCollector.logsOn" . -}}
+{{- $_ := set $ctx "runAsNonRoot" false -}}
+{{- $_ := set $ctx "runAsUser" 0 -}}
+{{- $_ := set $ctx "runAsGroup" 0 -}}
+{{- else -}}
+{{- $_ := set $ctx "runAsNonRoot" true -}}
+{{- if not (include "leansignal-agent.openshift" .) -}}
+{{- $_ := set $ctx "runAsUser" 65532 -}}
+{{- $_ := set $ctx "runAsGroup" 65532 -}}
+{{- end -}}
+{{- end -}}
+{{- if eq (include "leansignal-agent.nodeCollector.mode" .) "full" -}}
+{{- with $nc.seLinuxType | default (ternary "spc_t" "" (not (empty (include "leansignal-agent.openshift" .)))) -}}
+{{- $_ := set $ctx "seLinuxOptions" (dict "type" .) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $ctx -}}
+{{- end -}}
 {{- end -}}

@@ -10,6 +10,10 @@
 #   ./k8s-install.sh --agent-name NAME --central-url HOST:PORT
 #
 # --cluster-name NAME sets k8s_cluster_name (default: the agent name).
+# A node collector runs on every node (kubelet + host metrics + pod logs);
+# --node-collector-mode auto|full|kubeletOnly picks what it may read,
+# --no-node-collector turns it off. An unlabelled namespace is labelled Pod
+# Security "privileged" (host metrics and pod logs need hostPath volumes).
 # Advanced: override with --endpoint / --dataplane-endpoint, or --domain.
 set -euo pipefail
 
@@ -20,9 +24,9 @@ VERSION="${CHART_VERSION:-}"
 AGENT_KEY=""; AGENT_NAME=""; TENANT=""; DOMAIN="${LEANSIGNAL_DOMAIN:-eu11.leansignal.io}"
 ENDPOINT=""; DATAPLANE_ENDPOINT=""; ENABLE_VM=1
 CENTRAL_URL="${CENTRAL_AGENT_GRPC_URL:-}"
-CLUSTER_NAME=""
+CLUSTER_NAME=""; NODE_COLLECTOR=1; NC_MODE=""
 
-usage() { sed -n '2,13p' "$0"; }
+usage() { sed -n '2,17p' "$0"; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -37,6 +41,8 @@ while [ $# -gt 0 ]; do
     --chart-version) VERSION="$2"; shift 2;;
     --no-vm) ENABLE_VM=0; shift;;
     --cluster-name) CLUSTER_NAME="$2"; shift 2;;
+    --no-node-collector) NODE_COLLECTOR=0; shift;;
+    --node-collector-mode) NC_MODE="$2"; shift 2;;
     -h|--help) usage; exit 0;;
     *) echo "unknown option: $1" >&2; exit 1;;
   esac
@@ -54,6 +60,30 @@ if [ -n "$CENTRAL_URL" ]; then MODE=edge; ENABLE_VM=0; else MODE=central; fi
 if [ -n "$CLUSTER_NAME" ] && ! printf '%s' "$CLUSTER_NAME" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$'; then
   echo "--cluster-name: use up to 63 letters, digits, '.', '_' or '-', starting and ending with a letter or digit" >&2; exit 1
 fi
+case "$NC_MODE" in ""|auto|full|kubeletOnly) ;; *) echo "--node-collector-mode: auto, full or kubeletOnly" >&2; exit 1;; esac
+
+# Host metrics and pod logs mount read-only hostPath volumes, which only the
+# Pod Security level "privileged" admits. Label the namespace only when it
+# carries no enforce label: a level someone set deliberately is left alone (the
+# chart then runs the node collector kubelet-only and says so).
+if [ "$NODE_COLLECTOR" -eq 1 ] && [ "$NC_MODE" != kubeletOnly ]; then
+  LABEL_CMD="kubectl label namespace $NAMESPACE pod-security.kubernetes.io/enforce=privileged"
+  if ! command -v kubectl >/dev/null 2>&1; then
+    echo "note: kubectl not found - for host metrics and pod logs, run: $LABEL_CMD" >&2
+  elif ! { kubectl get namespace "$NAMESPACE" >/dev/null 2>&1 || kubectl create namespace "$NAMESPACE"; }; then
+    echo "note: could not read or create namespace $NAMESPACE - for host metrics and pod logs, run: $LABEL_CMD" >&2
+  else
+    PSA="$(kubectl get namespace "$NAMESPACE" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}' 2>/dev/null || true)"
+    if [ -z "$PSA" ]; then
+      echo "+ $LABEL_CMD"
+      $LABEL_CMD || echo "note: labelling failed - without it the node collector may be rejected (cluster-wide Pod Security defaults)" >&2
+    elif [ "$PSA" != privileged ] && [ "$NC_MODE" = full ]; then
+      echo "note: namespace $NAMESPACE enforces Pod Security \"$PSA\", which rejects the node collector in mode full: $LABEL_CMD --overwrite" >&2
+    elif [ "$PSA" != privileged ]; then
+      echo "note: namespace $NAMESPACE enforces Pod Security \"$PSA\": the node collector runs kubelet-only (no host metrics, no pod logs)." >&2
+    fi
+  fi
+fi
 
 args=(upgrade --install "$RELEASE" "$CHART"
   --namespace "$NAMESPACE" --create-namespace
@@ -65,6 +95,8 @@ if [ "$MODE" = edge ]; then
 fi
 [ -n "$AGENT_KEY" ]          && args+=(--set "leansignal.agentKey.value=${AGENT_KEY}")
 [ -n "$CLUSTER_NAME" ]       && args+=(--set "clusterName=${CLUSTER_NAME}")
+[ "$NODE_COLLECTOR" -eq 0 ]  && args+=(--set "nodeCollector.enabled=false")
+[ -n "$NC_MODE" ]            && args+=(--set "nodeCollector.mode=${NC_MODE}")
 # Pass the tenant (chart derives the control + ingest hosts), or explicit overrides.
 [ -n "$TENANT" ]             && args+=(--set "leansignal.tenant=${TENANT}" --set "leansignal.domain=${DOMAIN}")
 [ -n "$ENDPOINT" ]           && args+=(--set "leansignal.endpoint=${ENDPOINT}")

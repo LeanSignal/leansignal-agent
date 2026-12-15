@@ -1,0 +1,175 @@
+{{- if include "leansignal-agent.nodeCollector.enabled" . }}
+{{- if not .Values.receivers.otlp.enabled }}
+{{- fail "nodeCollector.enabled needs receivers.otlp.enabled: the node collectors send to the agent's OTLP Service (or set nodeCollector.enabled=false)" }}
+{{- end }}
+{{- $nc := include "leansignal-agent.nodeCollector.values" . | fromYaml }}
+{{- $name := include "leansignal-agent.nodeCollector.fullname" . }}
+{{- $cluster := include "leansignal-agent.clusterName" . }}
+{{- $hostMetrics := include "leansignal-agent.nodeCollector.hostMetricsOn" . }}
+{{- $podLogs := include "leansignal-agent.nodeCollector.logsOn" . }}
+{{- $ckpt := and $podLogs $nc.logs.checkpoints.enabled }}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "leansignal-agent.nodeCollector.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "leansignal-agent.nodeCollector.selectorLabels" . | nindent 6 }}
+  {{- with $nc.updateStrategy }}
+  updateStrategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  template:
+    metadata:
+      annotations:
+        {{- if not $nc.existingConfigMap }}
+        checksum/config: {{ include (print $.Template.BasePath "/node-collector-configmap.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with $nc.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "leansignal-agent.nodeCollector.selectorLabels" . | nindent 8 }}
+        {{- with $nc.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "leansignal-agent.nodeCollector.serviceAccountName" . }}
+      {{- with $nc.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # No hostNetwork, hostPID or privileged: the only host access is the
+      # read-only hostPath volumes below (none in mode kubeletOnly).
+      securityContext:
+        {{- include "leansignal-agent.nodeCollector.podSecurityContext" . | nindent 8 }}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: agent
+          image: {{ include "leansignal-agent.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["--config", "/etc/leansignal-agent/config.yaml"]
+          {{- with $nc.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - { name: health, containerPort: 13133 }
+          env:
+            - name: K8S_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: K8S_NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            # leansignal_agent_name "<cluster>/<node>": node names repeat
+            # across clusters (kind-control-plane, recycled EKS IPs), and the
+            # agent itself is named after the cluster.
+            - name: LEANSIGNAL_AGENT_NAME
+              value: {{ printf "%s/$(K8S_NODE_NAME)" $cluster | quote }}
+            # Read by the env detector first: host.name is the node, not the pod.
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: "host.name=$(K8S_NODE_NAME),k8s.node.name=$(K8S_NODE_NAME)"
+            {{- with $nc.gomemlimit }}
+            - name: GOMEMLIMIT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with $nc.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+            # Deliberately no LEANSIGNAL_AGENT_KEY / LEANSIGNAL_TENANT: the node
+            # collector authenticates to nothing and opens no control channel.
+          livenessProbe:
+            httpGet: { path: /, port: health }
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet: { path: /, port: health }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml $nc.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/leansignal-agent
+              readOnly: true
+            {{- if $hostMetrics }}
+            - name: hostproc
+              mountPath: /hostfs/proc
+              readOnly: true
+            - name: hostsys
+              mountPath: /hostfs/sys
+              readOnly: true
+            {{- end }}
+            {{- if $podLogs }}
+            - name: varlogpods
+              mountPath: /var/log/pods
+              readOnly: true
+            {{- if $nc.logs.dockerContainers }}
+            - name: dockercontainers
+              mountPath: /var/lib/docker/containers
+              readOnly: true
+            {{- end }}
+            {{- end }}
+            {{- if $ckpt }}
+            - name: checkpoints
+              mountPath: /var/lib/leansignal-agent/checkpoints
+            {{- end }}
+            {{- with $nc.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $nc.existingConfigMap | default $name }}
+        {{- if $hostMetrics }}
+        - name: hostproc
+          hostPath:
+            path: /proc
+            type: Directory
+        - name: hostsys
+          hostPath:
+            path: /sys
+            type: Directory
+        {{- end }}
+        {{- if $podLogs }}
+        - name: varlogpods
+          hostPath:
+            path: /var/log/pods
+        {{- if $nc.logs.dockerContainers }}
+        - name: dockercontainers
+          hostPath:
+            path: /var/lib/docker/containers
+        {{- end }}
+        {{- end }}
+        {{- if $ckpt }}
+        # One directory per release, so two releases never share offsets.
+        - name: checkpoints
+          hostPath:
+            path: {{ printf "%s/%s_%s" (trimSuffix "/" $nc.logs.checkpoints.hostPath) .Release.Namespace .Release.Name | quote }}
+            type: DirectoryOrCreate
+        {{- end }}
+        {{- with $nc.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with $nc.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $nc.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $nc.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

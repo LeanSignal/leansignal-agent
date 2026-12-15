@@ -1,0 +1,233 @@
+{{- if include "leansignal-agent.nodeCollector.enabled" . }}
+{{- $nc := include "leansignal-agent.nodeCollector.values" . | fromYaml }}
+{{- if not $nc.existingConfigMap }}
+{{- $cluster := include "leansignal-agent.clusterName" . }}
+{{- $hostMetrics := include "leansignal-agent.nodeCollector.hostMetricsOn" . }}
+{{- $podLogs := include "leansignal-agent.nodeCollector.logsOn" . }}
+{{- $ckpt := and $podLogs $nc.logs.checkpoints.enabled }}
+{{- $k8sattr := $nc.k8sAttributes.enabled }}
+{{- $metricsRx := list "otlp" }}
+{{- if $nc.kubeletStats.enabled }}{{ $metricsRx = append $metricsRx "kubeletstats" }}{{ end }}
+{{- if $hostMetrics }}{{ $metricsRx = append $metricsRx "hostmetrics" }}{{ end }}
+{{- $logsRx := list "otlp" }}
+{{- if $podLogs }}{{ $logsRx = append $logsRx "filelog/pods" }}{{ end }}
+{{- /* Pod names are generateName + 5 random chars with the base cut at 58
+       characters, so match on that prefix plus the container name: robust to
+       long release names that truncate it. */}}
+{{- $selfPods := list (printf "%s-" (include "leansignal-agent.fullname" .) | trunc 58) (printf "%s-" (include "leansignal-agent.nodeCollector.fullname" .) | trunc 58) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "leansignal-agent.nodeCollector.fullname" . }}
+  labels:
+    {{- include "leansignal-agent.nodeCollector.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    # LeanSignal node collector: collects this node and forwards OTLP to the
+    # release's agent. Edge-style - no control channel, no agent key, no
+    # tenant, no demand filtering (the agent does all of that).
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+    {{- if $ckpt }}
+      # filelog read offsets, on a hostPath directory (survives restarts).
+      file_storage/filelog:
+        directory: /var/lib/leansignal-agent/checkpoints
+    {{- end }}
+
+    receivers:
+      # Loopback only: the collector's own telemetry (service.telemetry).
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 127.0.0.1:4317
+    {{- if $nc.kubeletStats.enabled }}
+      kubeletstats:
+        collection_interval: {{ $nc.kubeletStats.collectionInterval }}
+        auth_type: serviceAccount
+        endpoint: {{ $nc.kubeletStats.endpoint | default "https://${env:K8S_NODE_IP}:10250" | quote }}
+        insecure_skip_verify: {{ $nc.kubeletStats.insecureSkipVerify }}
+        {{- with $nc.kubeletStats.caFile }}
+        ca_file: {{ . | quote }}
+        {{- end }}
+        {{- if $nc.kubeletStats.volumes.enabled }}
+        metric_groups: [node, pod, container, volume]
+        extra_metadata_labels: [k8s.volume.type]
+        {{- else }}
+        metric_groups: [node, pod, container]
+        {{- end }}
+    {{- end }}
+    {{- if $hostMetrics }}
+      # The host's /proc and /sys are mounted at /hostfs (never the host root
+      # filesystem), so no filesystem scraper - node filesystem usage comes
+      # from kubeletstats. No network scraper: without hostNetwork it would
+      # report the pod's own interfaces.
+      hostmetrics:
+        root_path: /hostfs
+        collection_interval: {{ $nc.hostMetrics.collectionInterval }}
+        scrapers:
+          cpu: {}
+          load: {}
+          memory: {}
+          paging: {}
+          disk: {}
+          processes: {}
+    {{- end }}
+    {{- if $podLogs }}
+      filelog/pods:
+        include: [/var/log/pods/*/*/*.log]
+        exclude:
+          # This release's own collectors: their logs already arrive as
+          # self-telemetry, and tailing them would feed errors back in.
+          {{- range $selfPods }}
+          - /var/log/pods/{{ $.Release.Namespace }}_{{ . }}*/agent/*.log
+          {{- end }}
+          {{- range $nc.logs.excludeNamespaces }}
+          - /var/log/pods/{{ . }}_*/*/*.log
+          {{- end }}
+        start_at: end
+        # The container parser reads namespace/pod/uid/container from the path.
+        include_file_path: true
+        include_file_name: false
+        retry_on_failure:
+          enabled: true
+        {{- if $ckpt }}
+        storage: file_storage/filelog
+        {{- end }}
+        operators:
+          - type: container
+            id: container-parser
+            max_log_size: {{ $nc.logs.maxLogSize | int }}
+    {{- end }}
+
+    processors:
+      memory_limiter:
+        check_interval: 1s
+        limit_percentage: 80
+        spike_limit_percentage: 20
+    {{- if $k8sattr }}
+      k8sattributes:
+        auth_type: serviceAccount
+        passthrough: false
+        filter:
+          # Watch this node's pods only.
+          node_from_env_var: K8S_NODE_NAME
+        # Hold startup until the pod cache is synced: otherwise the first
+        # lines after every restart lack the workload names, and service.name
+        # (below) flips to the container name - new Loki streams for a while.
+        wait_for_metadata: true
+        wait_for_metadata_timeout: 30s
+        pod_association:
+          - sources: [{ from: resource_attribute, name: k8s.pod.uid }]
+          - sources: [{ from: resource_attribute, name: k8s.pod.ip }]
+        extract:
+          # Deployment name from the ReplicaSet name: no replicasets watch.
+          deployment_name_from_replicaset: true
+          # Explicit: the default list adds k8s.pod.start_time (churn) and
+          # image attributes; a k8s.replicaset.name would be a churny Loki
+          # stream label.
+          metadata:
+            - k8s.namespace.name
+            - k8s.pod.name
+            - k8s.pod.uid
+            - k8s.node.name
+            - k8s.deployment.name
+            - k8s.statefulset.name
+            - k8s.daemonset.name
+            - k8s.job.name
+            - k8s.cronjob.name
+    {{- end }}
+      # env first: OTEL_RESOURCE_ATTRIBUTES sets host.name and k8s.node.name
+      # to the NODE name (the system detector would report the pod name).
+      resourcedetection:
+        detectors: [env, system]
+        system:
+          hostname_sources: [os]
+        override: false
+      resource:
+        attributes:
+          - key: leansignal.agent.name
+            value: "${env:LEANSIGNAL_AGENT_NAME}"
+            action: insert
+          - key: leansignal.mode
+            value: edge
+            action: insert
+          - key: k8s.cluster.name
+            value: {{ $cluster | quote }}
+            action: insert
+    {{- if $podLogs }}
+      # Loki's service_name stream label would be "unknown_service" for every
+      # pod: use the workload's name, else the container's.
+      transform/pod_logs:
+        error_mode: ignore
+        log_statements:
+          - context: resource
+            statements:
+              {{- range list "k8s.deployment.name" "k8s.statefulset.name" "k8s.daemonset.name" "k8s.cronjob.name" "k8s.job.name" "k8s.container.name" }}
+              - set(resource.attributes["service.name"], resource.attributes["{{ . }}"]) where resource.attributes["service.name"] == nil and resource.attributes["{{ . }}"] != nil
+              {{- end }}
+          - context: log
+            statements:
+              # Bulky, and the resource already says which pod/container.
+              - delete_key(log.attributes, "log.file.path")
+    {{- end }}
+
+    exporters:
+      otlp/central:
+        endpoint: {{ include "leansignal-agent.otlpServiceEndpoint" . | quote }}
+        tls:
+          insecure: true
+        retry_on_failure:
+          enabled: true
+        # Byte-capped requests (~3 MB): under gRPC's default 4 MiB even when
+        # the agent still runs that limit. Also the only batching here.
+        sending_queue:
+          enabled: true
+          sizer: bytes
+          queue_size: {{ $nc.exporter.queueSizeBytes | int }}
+          batch:
+            # explicit sizer: on v0.141 the batch does NOT reliably inherit the
+            # queue's sizer (collector bug #14500, fixed in v0.145) - without
+            # this max_size would silently mean 3M ITEMS, i.e. no byte cap.
+            sizer: bytes
+            flush_timeout: 1s
+            max_size: 3000000
+
+    service:
+      extensions: [health_check{{ if $ckpt }}, file_storage/filelog{{ end }}]
+      pipelines:
+        metrics/all:
+          receivers: [{{ join ", " $metricsRx }}]
+          processors: [memory_limiter, {{ if $k8sattr }}k8sattributes, {{ end }}resourcedetection, resource]
+          exporters: [otlp/central]
+    {{- if .Values.logs.enabled }}
+        logs/all:
+          receivers: [{{ join ", " $logsRx }}]
+          processors: [memory_limiter, {{ if $k8sattr }}k8sattributes, {{ end }}resourcedetection, resource{{ if $podLogs }}, transform/pod_logs{{ end }}]
+          exporters: [otlp/central]
+    {{- end }}
+      telemetry:
+        # Own telemetry via the loopback receiver, like the agent's. "normal",
+        # not "detailed": multiplied by the node count, the per-RPC histograms
+        # would add many series for little use.
+        metrics:
+          level: normal
+          readers:
+            - periodic:
+                interval: 15000
+                exporter:
+                  otlp:
+                    protocol: grpc
+                    endpoint: http://127.0.0.1:4317
+        logs:
+          level: {{ .Values.logLevel }}
+    {{- if .Values.logs.enabled }}
+          processors:
+            - batch:
+                exporter:
+                  otlp:
+                    protocol: grpc
+                    endpoint: http://127.0.0.1:4317
+    {{- end }}
+{{- end }}
+{{- end }}

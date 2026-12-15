@@ -43,9 +43,9 @@ spec:
       {{- if .Values.config.writable }}
       {{- $_ := set $podSec "fsGroup" .Values.config.fsGroup }}
       {{- end }}
-      {{- with $podSec }}
+      {{- with include "leansignal-agent.podSecurityContext" (dict "ctx" . "sc" $podSec) }}
       securityContext:
-        {{- toYaml . | nindent 8 }}
+        {{- . | nindent 8 }}
       {{- end }}
       {{- if .Values.config.writable }}
       initContainers:
@@ -65,7 +65,9 @@ spec:
           # Security Admission namespace, which forbids root outright.
           securityContext:
             runAsNonRoot: true
+            {{- if not (include "leansignal-agent.openshift" .) }}
             runAsUser: {{ .Values.config.fsGroup }}
+            {{- end }}
             allowPrivilegeEscalation: false
             capabilities:
               drop: [ALL]

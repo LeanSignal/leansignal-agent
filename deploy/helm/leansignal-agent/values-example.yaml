@@ -1,18 +1,22 @@
 # Example values for a real install. Copy and adjust.
 #
-#   helm install lsa oci://ghcr.io/leansignal/charts/leansignal-agent \
-#     -n leansignal --create-namespace -f my-values.yaml
+#   kubectl create namespace leansignal
+#   # host metrics and pod logs need read-only hostPath volumes (Pod Security
+#   # "privileged"); a namespace enforcing baseline/restricted gets kubelet-only
+#   kubectl label namespace leansignal pod-security.kubernetes.io/enforce=privileged
+#   kubectl -n leansignal create secret generic leansignal-agent-key --from-literal=agent-key=<KEY>
+#   helm upgrade --install leansignal-agent oci://ghcr.io/leansignal/charts/leansignal-agent \
+#     -n leansignal -f my-values.yaml
 
 leansignal:
-  endpoint: "api.leansignal.com:443"   # gRPC control-plane target (host:port)
+  tenant: "acme"                # your tenant slug
   agentKey:
-    # Prefer an existing Secret in production; inline shown here for clarity.
-    value: "replace-me"
+    existingSecret: leansignal-agent-key   # or value: "..." (inline, for tests)
+    existingSecretKey: agent-key
 
-dataplane:
-  endpoint: "https://ingest.example.com/api/v1/write"   # vmauth ingest
+# Becomes k8s_cluster_name on every series and log stream from this cluster.
+clusterName: "prod-eu1"
 
-# Run a co-located local VictoriaMetrics and write everything to it.
 victoria-metrics-single:
   enabled: true
   server:
@@ -21,12 +25,16 @@ victoria-metrics-single:
       enabled: true
       size: 20Gi
 
-# localVM.writeEndpoint is auto-derived from the bundled subchart when enabled.
-
-receivers:
-  otlp:
+# One collector per node: kubelet metrics, host metrics and pod logs.
+nodeCollector:
+  enabled: true
+  # auto picks kubeletOnly when the namespace enforces baseline/restricted.
+  # GitOps renders (Argo CD, Flux, helm template) cannot see the namespace:
+  # set full or kubeletOnly explicitly there.
+  mode: auto
+  logs:
     enabled: true
-  k8sCluster:
-    enabled: true
-  kubeletStats:
-    enabled: true
+    excludeNamespaces: [kube-system]
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { cpu: "1", memory: 512Mi }

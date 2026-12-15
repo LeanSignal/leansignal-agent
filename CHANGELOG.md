@@ -6,6 +6,54 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 ### Added
+- **Helm chart: a per-node collector (DaemonSet), on by default.** Until now the
+  chart's single agent pod scraped `kubeletstats` from **its own node only**, so
+  node, pod and container metrics covered one node of the cluster, and nothing
+  collected host metrics or container logs. The chart now also runs the same
+  image as a DaemonSet (`<release>-leansignal-agent-node`) on every Linux node:
+  `kubeletstats` (via `status.hostIP`), `hostmetrics` (cpu, load, memory,
+  paging, disk, processes — from the host's `/proc` and `/sys`, mounted
+  read-only; the host root filesystem is never mounted, so node filesystem
+  usage comes from `kubeletstats`), container logs from `/var/log/pods`
+  (`filelog` + the container parser, read offsets kept on the node in
+  `/var/lib/leansignal-agent/<namespace>_<release>`), and `k8sattributes`
+  (workload names; pod logs get the workload as `service.name`). It forwards
+  OTLP to the release's agent Service and **opens no control channel and needs
+  no agent key** — it does not count as an agent. Each node collector is
+  `leansignal_agent_name="<cluster>/<node>"`, `host_name=<node>`,
+  `leansignal_mode="edge"`, and stamps the cluster name on its data. Pod logs of
+  `kube-system` (`nodeCollector.logs.excludeNamespaces`) and of the chart's own
+  collectors are skipped. Self-telemetry at level `normal`.
+- **`nodeCollector.mode`: `auto` (default), `full` or `kubeletOnly`.** `full`
+  mounts the read-only hostPath volumes and runs as uid 0 (container log files
+  are `0640 root:root`) with every capability dropped, no privilege escalation,
+  a read-only root filesystem and seccomp `RuntimeDefault` — the namespace must
+  allow Pod Security `privileged`. Root without capabilities still reads any
+  root-owned file under what is mounted, which is why only `/proc`, `/sys` and
+  `/var/log/pods` (plus the offsets directory) are, and never the host root
+  filesystem with the kubelet's credentials and other pods' Secrets. `kubeletOnly` collects `kubeletstats` only,
+  with no hostPath at all, as uid 65532: it passes the `restricted` level.
+  `auto` reads the release namespace's `pod-security.kubernetes.io/enforce`
+  label (Helm `lookup`) and picks `kubeletOnly` for `baseline`/`restricted`,
+  else `full`; the install notes say when it degraded and how to get host
+  metrics and logs. **GitOps renders (`helm template`, Argo CD, Flux) cannot
+  look up the namespace and get `full`: set the mode explicitly there.** A
+  Pod Security default set cluster-wide (RKE2 CIS profile, k3s hardened) is not
+  visible to the chart either.
+- **Helm chart: `openshift.enabled`.** A SecurityContextConstraints for the node
+  collector in mode `full` (hostPath, any uid, SELinux `spc_t`; not privileged,
+  no host namespaces or capabilities), no fixed uid/gid/fsGroup on the agent,
+  Loki, Tempo and kubelet-only node collector pods (the default `restricted-v2`
+  SCC assigns them), `k8s_cluster` `distribution: openshift` and the
+  `clusterresourcequotas` RBAC it needs. The bundled VictoriaMetrics adapts by
+  itself on a live install (offline renders: set
+  `global.compatibility.openshift.adaptSecurityContext=force`).
+- **Helm chart: optional `networkPolicy`** for the agent pod's OTLP (and Loki
+  push) ports; the release's node collectors are always admitted.
+- `k8s-install.sh --no-node-collector` and `--node-collector-mode`. Without
+  them the installer labels the namespace Pod Security `privileged` **only if it
+  carries no enforce label**; a level set deliberately is left alone (the node
+  collector then runs kubelet-only).
 - **Helm chart: `clusterName`**, stamped as the `k8s.cluster.name` resource
   attribute (label `k8s_cluster_name`, also a Loki stream label). Empty, it
   defaults to `leansignal.agentName` (characters other than letters, digits,
@@ -25,12 +73,33 @@ All notable changes to this project are documented here. The format is based on
   what pods may use. `receivers.k8sCluster.collectionInterval` (30s).
 
 ### Changed
+- **Helm chart 0.10.0: the agent no longer runs `kubeletstats` while the node
+  collector is enabled** (it would collect its own node twice), and its
+  ClusterRole drops `nodes/stats` then. `receivers.kubeletStats` only applies
+  with `nodeCollector.enabled=false`.
+- **Upgrading the chart: use `--reset-then-reuse-values`** (Helm >= 3.14) or
+  `-f values.yaml`. Plain `--reuse-values` reuses the old chart's defaults,
+  which have no `nodeCollector` block: the node collector stays off and the
+  agent keeps the single-node `kubeletstats` (`--set nodeCollector.enabled=true`
+  then fills in the defaults). **Every pod log of the cluster now goes through
+  the agent** into the local Loki (and, when demanded, to LeanSignal): if you
+  already ship pod logs to it (promtail/alloy on the Loki push port, your own
+  `filelog` or `hostmetrics` DaemonSet), remove that or set
+  `nodeCollector.logs.enabled=false` / `nodeCollector.hostMetrics.enabled=false`,
+  or everything arrives twice. **Edge releases** start forwarding their
+  cluster's pod logs to the central agent: mind the egress, and set
+  `nodeCollector.logs.enabled=false` if the central runs with
+  `logs.enabled=false`. Agents whose config is not chart-managed
+  (`config.existingConfigMap` / `config.writable`) must accept OTLP metrics and
+  logs and drop their own `kubeletstats` — the install notes list what to
+  change.
 - **Helm chart: `k8s_cluster` no longer stamps `container.id`.** It changes on
   every container restart, so `k8s_container_restarts` and the other container
   series split into one series per container instance; namespace, pod and
   container name identify the container.
 - **Helm chart: the agent's default `leansignal_agent_name` is the cluster
-  name** (was the node name, which changed whenever the pod moved), and its
+  name** (was the node name, which changed whenever the pod moved, and now
+  names that node's collector as `<cluster>/<node>`), and its
   `host_name` is pinned to the cluster name (was the pod name, which changed on
   every rollout and re-keyed every `k8s_cluster` series). Installs that set
   `leansignal.agentName` (e.g. through `k8s-install.sh`) keep their agent name.

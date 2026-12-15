@@ -25,3 +25,63 @@ Cluster name:   {{ include "leansignal-agent.clusterName" . }}{{ if not .Values.
 NOTE: the bundled local VictoriaMetrics is disabled. Either enable it
 (victoria-metrics-single.enabled=true) or point localVM.writeEndpoint at your own.
 {{- end }}
+{{- if include "leansignal-agent.nodeCollector.enabled" . }}
+{{- $nc := include "leansignal-agent.nodeCollector.values" . | fromYaml }}
+{{- $mode := include "leansignal-agent.nodeCollector.mode" . }}
+{{- $psa := include "leansignal-agent.nodeCollector.psaLevel" . }}
+{{- $ds := include "leansignal-agent.nodeCollector.fullname" . }}
+
+Node collector: DaemonSet {{ $ds }} (one pod per Linux node), mode {{ $mode }}{{ if eq ($nc.mode | default "auto") "auto" }} (auto){{ end }}
+                kubeletstats={{ $nc.kubeletStats.enabled }} hostmetrics={{ include "leansignal-agent.nodeCollector.hostMetricsOn" . | default "false" }} pod-logs={{ include "leansignal-agent.nodeCollector.logsOn" . | default "false" }} k8sattributes={{ $nc.k8sAttributes.enabled }}
+                forwards to {{ include "leansignal-agent.otlpServiceEndpoint" . }} - no agent key, no control channel.
+  kubectl -n {{ .Release.Namespace }} rollout status ds/{{ $ds }}
+  kubectl -n {{ .Release.Namespace }} logs -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=node-collector --prefix --tail=20
+{{- if and (eq ($nc.mode | default "auto") "auto") (eq $mode "kubeletOnly") }}
+
+WARNING: namespace {{ .Release.Namespace }} enforces Pod Security "{{ $psa }}", so the node
+collector runs KUBELET-ONLY: node, pod and container metrics from the kubelet,
+but NO host metrics and NO pod logs (both need read-only hostPath volumes,
+which only the "privileged" level admits). To collect them, either
+  - allow it in this namespace (the agent pods themselves stay restricted):
+      kubectl label ns {{ .Release.Namespace }} pod-security.kubernetes.io/enforce=privileged --overwrite
+    and run the same helm upgrade again (mode auto then picks full),
+  - or install this chart into a dedicated namespace labelled privileged
+    (one release per cluster runs the node collector).
+To keep this deliberately, set nodeCollector.mode=kubeletOnly.
+{{- else if eq $mode "full" }}
+{{- if include "leansignal-agent.nodeCollector.needsHostPath" . }}
+
+The node collector mounts read-only hostPath volumes, so the namespace must
+allow Pod Security "privileged".
+{{- if eq ($nc.mode | default "auto") "auto" }}
+{{- if eq $psa "" }}
+Mode auto could not read the namespace's labels (a new namespace, or an
+offline render such as helm template or Argo CD) and assumed full.
+{{- end }}
+A Pod Security default set cluster-wide (RKE2 CIS profile, k3s hardened) is
+invisible to the chart, and rejects these pods.
+{{- end }}
+If DESIRED > 0 but READY stays 0:
+  kubectl -n {{ .Release.Namespace }} get events --field-selector reason=FailedCreate
+then label the namespace privileged or set nodeCollector.mode=kubeletOnly.
+{{- end }}
+{{- end }}
+{{- if or .Values.config.existingConfigMap .Values.config.writable }}
+
+WARNING: the agent's config is not chart-managed (config.existingConfigMap /
+config.writable), so this upgrade's config changes do not reach it. Make sure it
+  - accepts OTLP metrics AND logs from the node collectors: otlp in the
+    metrics/all and logs/all pipelines (else set nodeCollector.logs.enabled=false),
+  - sets max_recv_msg_size_mib: 16 on the otlp gRPC protocol,
+  - has no kubeletstats receiver (the node collectors scrape every kubelet;
+    the agent's own node would be counted twice),
+  - configures k8s_cluster with allocatable_types_to_report,
+    node_conditions_to_report and container.id disabled,
+  - stamps k8s.cluster.name on its own data.
+{{- end }}
+{{- end }}
+{{- if and (not (include "leansignal-agent.openshift" .)) (.Capabilities.APIVersions.Has "security.openshift.io/v1") }}
+
+NOTE: this looks like OpenShift - set openshift.enabled=true (SCC for the node
+collector, no fixed uids on the agent, Loki and Tempo pods).
+{{- end }}
