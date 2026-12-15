@@ -178,8 +178,8 @@ victoria-metrics --version
 curl -s http://127.0.0.1:8428/metrics | grep vm_app_version
 ```
 On Kubernetes (the label selector, because `deploy/…` can land on the Loki or
-Tempo pod):
-`kubectl -n leansignal exec "$(kubectl -n leansignal get pod -o name -l app.kubernetes.io/instance=leansignal-agent,app.kubernetes.io/component=agent)" -- leansignal-agent --version`.
+Tempo pod; the full path, because the distroless image has `/` off its `PATH`):
+`kubectl -n leansignal exec "$(kubectl -n leansignal get pod -o name -l app.kubernetes.io/instance=leansignal-agent,app.kubernetes.io/component=agent | head -1)" -- /leansignal-agent --version`.
 
 On Linux, the co-located Loki and Tempo run the versions pinned by the
 `LOKI_VERSION` / `TEMPO_VERSION` files (currently `3.5.12` / `2.7.1`).
