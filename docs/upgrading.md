@@ -72,7 +72,8 @@ per-node collector (kubelet and host metrics, pod logs): label the namespace
 Pod Security `privileged` before upgrading if you want host metrics and pod
 logs, set `clusterName`, and remove any pod-log or `hostmetrics` DaemonSet you
 already run into the agent. Edge releases start forwarding their cluster's pod
-logs, and an agent config you own (`config.existingConfigMap` /
+logs and need their own `clusterName` (by default it is the release name, often
+the same as the central's), and an agent config you own (`config.existingConfigMap` /
 `config.writable`) needs a few edits. Details:
 [Install on Kubernetes → Upgrading from 0.9.x to 0.10](install-kubernetes.md#upgrading-from-09x-to-010).
 

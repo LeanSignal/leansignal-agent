@@ -201,15 +201,19 @@ All notable changes to this project are documented here. The format is based on
   and saved queries that filter on the old values.
 - **Edge releases** can be upgraded before or after their central (they now cap
   batches at ~3 MB, under the old 4 MiB limit). After the upgrade they run node
-  collectors too (label their namespace, give each cluster its own
-  `clusterName`), so **every pod log line of that cluster crosses to the
-  central** — trim with `nodeCollector.logs.excludeNamespaces` or set
+  collectors too (label their namespace), so **every pod log line of that
+  cluster crosses to the central** — trim with `nodeCollector.logs.excludeNamespaces` or set
   `nodeCollector.logs.enabled=false`. They also forward their logs and traces
   now: if the central runs with `logs.enabled=false` / `traces.enabled=false`,
   set the same on the edge, or the central refuses every batch. An edge release
   in the central's own cluster must set `nodeCollector.enabled=false` (one
   release per cluster runs the node collector). Data from edges still on 0.9
-  carries no cluster name; the central does not stamp its own on it.
+  carries no cluster name; the central does not stamp its own on it. **Give
+  each edge its own `clusterName`** (or `leansignal.agentName`): without
+  either it is the release name — with the usual `leansignal-agent` the same
+  as the central's, so the two clusters merge in the Kubernetes integration and
+  both agents share one `leansignal_agent_name` (up to 0.9 they defaulted to
+  their node names). The install notes warn about it.
 - **`config.existingConfigMap` / `config.writable`:** the agent's config does not
   follow the chart (a writable config was seeded once; delete `config.yaml`
   from its volume and restart to re-seed it). Edit it to: accept OTLP metrics

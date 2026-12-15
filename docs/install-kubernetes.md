@@ -346,7 +346,9 @@ trusted network). The wrapper equivalent is
   the central agent. Every node keeps its own identity labels (the edge inserts,
   never overwrites).
 - Give each cluster its **own `clusterName`**: the central keeps each cluster's
-  name on its data and stamps its own only on what it produces itself.
+  name on its data and stamps its own only on what it produces itself. Left
+  empty, it is the release name — usually the same as the central's, which
+  merges both clusters in the Kubernetes integration (the install notes warn).
 - **Bandwidth:** every pod log line of the edge cluster crosses the network to
   the central. Trim it with `nodeCollector.logs.excludeNamespaces`, or set
   `nodeCollector.logs.enabled=false`. If the central runs with
@@ -740,7 +742,14 @@ What changes:
 same way, in either order relative to the central — they cap their batches at
 ~3 MB, under the old 4 MiB limit. After the upgrade they:
 
-- run node collectors too (label their namespace; set `clusterName`), so
+- **need their own `clusterName`** (or a `leansignal.agentName`): without
+  either, the cluster is named after the release — `leansignal-agent` for an
+  edge installed as above, the same as a central installed the same way. Its
+  nodes, pods and logs then merge with the central's cluster in the
+  Kubernetes integration, and its agent shares the central's
+  `leansignal_agent_name` (up to 0.9 both defaulted to their node names). The
+  install notes warn about it;
+- run node collectors too (label their namespace), so
   **every pod log line of that cluster crosses to the central** — trim with
   `nodeCollector.logs.excludeNamespaces` or turn pod logs off;
 - forward their logs and traces (before 0.10 they were lost with

@@ -1,5 +1,10 @@
+{{- $edge := eq (include "leansignal-agent.mode" .) "edge" -}}
 LeanSignal Agent installed as {{ include "leansignal-agent.fullname" . }} in namespace {{ .Release.Namespace }}.
 
+{{ if $edge -}}
+Mode:           edge - forwarding to the central agent at {{ .Values.leansignal.centralAgentGrpcUrl | default "(unset - set leansignal.centralAgentGrpcUrl)" }}
+                (no tenant, agent key or local stores here; the central holds them)
+{{- else -}}
 Tenant:         {{ .Values.leansignal.tenant | default "(unset - set leansignal.tenant)" }}
 {{- if .Values.leansignal.domain }}
 Region:         {{ .Values.leansignal.domain }} (pinned; control-center lookup skipped)
@@ -9,6 +14,7 @@ Region:         resolved from control-center at startup (GET /resolve_tenant)
 Backend hosts:  derived from the slug via ${leansignal:...} — <tenant>-grpc /
                 <tenant>-{metrics,logs,traces}-ingest.<region>
 Local VM:       {{ include "leansignal-agent.localVMEndpoint" . }}
+{{- end }}
 
 OTLP endpoints (in-cluster):
   grpc: {{ include "leansignal-agent.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.otlpGRPCPort }}
@@ -19,8 +25,17 @@ Check status:
 
 Cluster name:   {{ include "leansignal-agent.clusterName" . }}{{ if not .Values.clusterName }} (from {{ if .Values.leansignal.agentName }}leansignal.agentName{{ else }}the release name{{ end }}; set clusterName to choose){{ end }}
                 stamped as k8s_cluster_name on what this cluster produces.
+{{- if and $edge (not .Values.clusterName) (not .Values.leansignal.agentName) }}
 
-{{- if not (index .Values "victoria-metrics-single" "enabled") }}
+WARNING: no clusterName set, so this cluster is named after the release -
+the same name as every other cluster whose release has this name, the
+central's own cluster included when it is installed the same way. Their
+nodes, pods and logs then merge in the Kubernetes integration, and this
+release's agent shares their leansignal_agent_name. Give each cluster its
+own name: helm upgrade ... --set clusterName=<name>
+{{- end }}
+
+{{- if and (not $edge) (not (index .Values "victoria-metrics-single" "enabled")) (not .Values.localVM.writeEndpoint) }}
 
 NOTE: the bundled local VictoriaMetrics is disabled. Either enable it
 (victoria-metrics-single.enabled=true) or point localVM.writeEndpoint at your own.
@@ -71,19 +86,24 @@ If DESIRED > 0 but READY stays 0:
 then label the namespace privileged or set nodeCollector.mode=kubeletOnly.
 {{- end }}
 {{- end }}
+{{- end }}
+{{- /* Outside the node collector block: the k8s_cluster and cluster-name items
+       apply without it too (nodeCollector.enabled=false, or a --reuse-values
+       upgrade from 0.9 that has no nodeCollector block). */}}
 {{- if or .Values.config.existingConfigMap .Values.config.writable }}
 
 WARNING: the agent's config is not chart-managed (config.existingConfigMap /
 config.writable), so this upgrade's config changes do not reach it. Make sure it
+{{- if include "leansignal-agent.nodeCollector.enabled" . }}
   - accepts OTLP metrics AND logs from the node collectors: otlp in the
     metrics/all and logs/all pipelines (else set nodeCollector.logs.enabled=false),
-  - sets max_recv_msg_size_mib: 16 on the otlp gRPC protocol,
   - has no kubeletstats receiver (the node collectors scrape every kubelet;
     the agent's own node would be counted twice),
+{{- end }}
+  - sets max_recv_msg_size_mib: 16 on the otlp gRPC protocol,
   - configures k8s_cluster with allocatable_types_to_report,
     node_conditions_to_report and container.id disabled,
-  - stamps k8s.cluster.name on its own data.
-{{- end }}
+  - stamps k8s.cluster.name on {{ if $edge }}everything it forwards{{ else }}its own data{{ end }}.
 {{- end }}
 {{- if and (not (include "leansignal-agent.openshift" .)) (.Capabilities.APIVersions.Has "security.openshift.io/v1") }}
 

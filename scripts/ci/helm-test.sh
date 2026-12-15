@@ -217,6 +217,29 @@ has auto-restricted node-collector-daemonset.yaml "runAsUser: 65532" "auto on a 
 CHART_DIR="$OUT/chart-restricted" render auto-restricted-full "${CENTRAL[@]}" --set nodeCollector.mode=full
 has auto-restricted-full node-collector-daemonset.yaml "path: /var/log/pods" "explicit mode full is not overridden"
 
+# Install notes: edge mode names the central and skips central-only lines;
+# an edge with no cluster name of its own is warned about.
+notes notes-edge "${EDGE[@]}"
+has notes-edge notes "Mode:           edge - forwarding to the central agent at central.example.svc:4317" "edge notes: mode and central"
+for s in "Tenant:" "Local VM:" "bundled local VictoriaMetrics is disabled"; do
+  hasnt notes-edge notes "$s" "edge notes: no '$s'"
+done
+has notes-edge notes "WARNING: no clusterName set" "edge notes: warns without clusterName"
+notes notes-edge-named "${EDGE[@]}" --set clusterName=prod-us1
+hasnt notes-edge-named notes "WARNING: no clusterName set" "edge notes: no warning with clusterName"
+notes notes-central "${CENTRAL[@]}"
+has notes-central notes "Tenant:         t" "central notes: tenant"
+hasnt notes-central notes "WARNING: no clusterName set" "central notes: no cluster name warning"
+
+# The checklist for a config the chart does not manage prints with or without
+# the node collector; its node collector items only with it.
+notes notes-own-nc "${CENTRAL[@]}" --set config.existingConfigMap=mine
+has notes-own-nc notes "allocatable_types_to_report" "own config notes: k8s_cluster items"
+has notes-own-nc notes "has no kubeletstats receiver" "own config notes: node collector items"
+notes notes-own-nonc "${CENTRAL[@]}" --set config.existingConfigMap=mine --set nodeCollector.enabled=false
+has notes-own-nonc notes "allocatable_types_to_report" "own config notes without node collector: k8s_cluster items"
+hasnt notes-own-nonc notes "has no kubeletstats receiver" "own config notes without node collector: no node collector items"
+
 # An installer without `get` on namespaces: lookup errors out (only NotFound
 # yields an empty result). An explicit mode must not need it - NOTES included.
 cp -r "$NC" "$OUT/chart-forbidden"

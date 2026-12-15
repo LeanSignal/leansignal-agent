@@ -60,6 +60,8 @@ leansignal:
 # hosts, which name themselves. It is the instance filter of the Kubernetes
 # integration. Empty: leansignal.agentName (characters other than letters,
 # digits, '.', '_' and '-' become '-'), else the release name - never empty.
+# Set it on every edge release: by default an edge and its central (same
+# release name) would name their clusters alike and merge in that filter.
 # Up to 63 letters, digits, '.', '_' or '-', starting and ending alphanumeric.
 clusterName: ""
 
