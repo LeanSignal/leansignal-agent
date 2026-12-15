@@ -230,6 +230,9 @@ hasnt notes-edge-named notes "WARNING: no clusterName set" "edge notes: no warni
 notes notes-central "${CENTRAL[@]}"
 has notes-central notes "Tenant:         t" "central notes: tenant"
 hasnt notes-central notes "WARNING: no clusterName set" "central notes: no cluster name warning"
+hasnt notes-central notes "no nodeCollector block" "central notes: no reuse-values note"
+notes notes-central-nonc "${CENTRAL[@]}" --set nodeCollector.enabled=false
+hasnt notes-central-nonc notes "no nodeCollector block" "notes, node collector off on purpose: no reuse-values note"
 
 # The checklist for a config the chart does not manage prints with or without
 # the node collector; its node collector items only with it.
@@ -270,6 +273,10 @@ if OLD_VALUES="$(git -C "$REPO_ROOT" show "$REUSE_FROM:deploy/helm/leansignal-ag
   missing reuse node-collector-daemonset.yaml
   has reuse configmap.yaml "kubeletstats:" "reuse: legacy kubeletstats kept"
   has reuse configmap.yaml "transform/cluster_name" "reuse: cluster name still stamped"
+  cp -r "$NC" "$OUT/chart-reuse-notes"
+  printf '%s\n' "$OLD_VALUES" >"$OUT/chart-reuse-notes/values.yaml"
+  NC="$OUT/chart-reuse-notes" notes reuse-notes "${CENTRAL[@]}"
+  has reuse-notes notes "no nodeCollector block" "reuse notes: say the node collector is off and why"
   CHART_DIR="$OUT/chart-reuse" render reuse-nc "${CENTRAL[@]}" --set nodeCollector.enabled=true
   exists reuse-nc node-collector-daemonset.yaml
   has reuse-nc node-collector-daemonset.yaml "path: /var/log/pods" "reuse + nodeCollector.enabled: defaults filled in"

@@ -99,6 +99,13 @@ one node loses its collector and the rollout stops there):
 then label the namespace privileged or set nodeCollector.mode=kubeletOnly.
 {{- end }}
 {{- end }}
+{{- else if not (hasKey .Values "nodeCollector") }}
+
+NOTE: no node collector - these values have no nodeCollector block at all,
+which is what `helm upgrade --reuse-values` from chart 0.9.x leaves (it keeps
+the old chart's defaults).{{ if include "leansignal-agent.legacyKubeletStats" . }} The agent keeps scraping only its own node's
+kubelet.{{ end }} For the per-node collector, upgrade again with
+--reset-then-reuse-values (Helm >= 3.14) or -f values.yaml.
 {{- end }}
 {{- /* Outside the node collector block: the k8s_cluster and cluster-name items
        apply without it too (nodeCollector.enabled=false, or a --reuse-values
