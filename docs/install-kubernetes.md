@@ -1,28 +1,63 @@
 # Install on Kubernetes
 
-The agent ships as a Helm chart that deploys the collector and collects
-**telemetry** — metrics, logs, and traces. It bundles a co-located store for each
-signal: **VictoriaMetrics** for metrics (the upstream `victoria-metrics-single`
-subchart, enable with `--set victoria-metrics-single.enabled=true`), plus
-**Loki** and **Tempo** Deployments for logs and traces, both on by default in
-central mode. Any of them can be swapped for a store you already run — see
-[Logs & traces](#logs--traces) and
+The agent ships as a Helm chart that collects **telemetry** — metrics, logs, and
+traces — from the whole cluster. It bundles a co-located store for each signal:
+**VictoriaMetrics** for metrics (the upstream `victoria-metrics-single`
+subchart) plus **Loki** and **Tempo** Deployments for logs and traces, all on by
+default in central mode. Any of them can be swapped for a store you already run
+— see [Logs & traces](#logs--traces) and
 [Bring your own VictoriaMetrics](#bring-your-own-victoriametrics).
 
-Two kinds of pod collect: the **agent** (one Deployment — cluster state, the
-local stores, demand filtering, the connection to LeanSignal) and a **node
-collector** on every node (a DaemonSet — kubelet and host metrics, container
-logs), which forwards to the agent. See [Node collector](#node-collector).
+## How it works
+
+One release runs two kinds of collector pod, from the same image:
+
+```text
+ node 1 ─ node collector ─┐
+ node 2 ─ node collector ─┼─ OTLP :4317 ─▶ agent (Deployment, 1 replica) ──────▶ LeanSignal
+ node N ─ node collector ─┘                 ├ k8s_cluster (cluster state)          control stream +
+ your apps ─ OTel SDK ─ OTLP :4317/4318 ──▶ ├ demand filters, control stream       demanded subset
+ promtail / Alloy ─ Loki push :3500/3600 ─▶ └ local VictoriaMetrics · Loki · Tempo (everything, short window)
+```
+
+| Pod | Collects | Holds |
+|---|---|---|
+| **agent** (Deployment `<release>-leansignal-agent`) | cluster state (`k8s_cluster`), OTLP from your apps, Loki push, its own telemetry | the agent key, the control stream to LeanSignal, the demand filters, the local stores |
+| **node collector** (DaemonSet `<release>-leansignal-agent-node`, one pod per Linux node) | its node's kubelet stats, host metrics and container logs | nothing: no key, no control stream, no local state but log read offsets |
+
+Only the agent connects to LeanSignal and counts as an agent; the node
+collectors are forwarders that never appear under **Agents**. See
+[Node collector](#node-collector).
+
+## Before you begin
+
+- `kubectl` and Helm (3.14 or later for the `--reset-then-reuse-values` upgrades
+  below).
+- Your **tenant** and an **agent key** (LeanSignal app → **Agents** → **Add
+  Agent**). One key per release: a key allows one connection, and the newest
+  one wins.
+- A **cluster name**, e.g. `prod-eu1` — up to 63 letters, digits, `.`, `_` or
+  `-`, starting and ending with a letter or digit. It becomes the
+  `k8s_cluster_name` label.
+- **A namespace that allows Pod Security level `privileged`**, for host
+  metrics and container logs: the node collector reads them through read-only
+  hostPath volumes, which no stricter level admits. In a namespace enforcing
+  `baseline` or `restricted` the chart still installs, with the node collector
+  limited to kubelet metrics — see [Modes and Pod Security](#modes-and-pod-security).
+- Linux nodes with room for the node collector (requests 100m CPU and 128Mi
+  per node), and a default StorageClass for the VictoriaMetrics PVC.
 
 ## Install
 
-You only need your tenant + agent key; the gRPC control host and the ingest host
-are derived (`<tenant>-grpc.<domain>` / `<tenant>-ingest.<domain>`, domain
-defaults to `eu11.leansignal.io` — override with `--set leansignal.domain=…`).
+You only need your tenant + agent key. The agent derives every backend host
+from the tenant (`<tenant>-grpc.<region>` and
+`<tenant>-{metrics,logs,traces}-ingest.<region>`) and resolves the tenant's
+region from LeanSignal at startup; set `leansignal.domain` (e.g.
+`eu11.leansignal.io`) to pin the region and skip that lookup.
 
 ```bash
 kubectl create namespace leansignal
-# host metrics and pod logs need it - see "Node collector" below
+# host metrics and pod logs need it - see "Modes and Pod Security" below
 kubectl label namespace leansignal pod-security.kubernetes.io/enforce=privileged
 
 helm upgrade --install leansignal-agent \
@@ -30,56 +65,42 @@ helm upgrade --install leansignal-agent \
   --namespace leansignal \
   --set leansignal.tenant="YOUR_TENANT" \
   --set leansignal.agentKey.value="YOUR_KEY" \
-  --set clusterName="prod-eu1" \
-  --set victoria-metrics-single.enabled=true
+  --set clusterName="prod-eu1"
+
+kubectl -n leansignal rollout status deploy/leansignal-agent-leansignal-agent
+kubectl -n leansignal rollout status ds/leansignal-agent-leansignal-agent-node
 ```
+
+The install notes (`helm get notes leansignal-agent -n leansignal`) show the
+node collector's mode and warn when it could not run in full.
 
 `clusterName` becomes the `k8s_cluster_name` label on what this cluster
 produces (the Kubernetes integration filters on it); empty, it defaults to
 `leansignal.agentName`, else the release name. `leansignal.agentName` sets the
 agent's `leansignal_agent_name` label; empty, it defaults to the cluster name.
-The `k8s-install.sh` wrapper requires `--agent-name`, takes `--cluster-name`,
-`--node-collector-mode` and `--no-node-collector`, and labels the namespace
-`privileged` when it carries no Pod Security label yet.
+Each node collector names itself `<cluster>/<node>`.
 
 To override the derived hosts, set `leansignal.endpoint` / `dataplane.endpoint`
 explicitly instead of (or alongside) `leansignal.tenant`.
 
-Or with a values file (see [`values-example.yaml`](../deploy/helm/leansignal-agent/values-example.yaml)):
+Or with a values file (see [`values-example.yaml`](../deploy/helm/leansignal-agent/values-example.yaml)),
+into the namespace created and labelled as above:
 
 ```bash
 helm upgrade --install leansignal-agent \
   oci://ghcr.io/leansignal/charts/leansignal-agent \
-  -n leansignal --create-namespace -f my-values.yaml
+  -n leansignal -f my-values.yaml
 ```
 
-There is also a convenience wrapper: [`scripts/install/k8s-install.sh`](../scripts/install/k8s-install.sh).
+There is also a convenience wrapper,
+[`scripts/install/k8s-install.sh`](../scripts/install/k8s-install.sh). It
+requires `--agent-name`, takes `--cluster-name` (default: the agent name),
+`--node-collector-mode auto|full|kubeletOnly` and `--no-node-collector`, and
+labels the namespace `privileged` only when it carries no Pod Security enforce
+label yet — a level someone set deliberately is left alone.
 
-## Edge mode (forward to a central agent)
-
-An **edge** agent forwards OTLP to a central agent instead of running the full
-pipeline — no local VM, tracker, demand filter, or control channel, so no tenant,
-dataplane, or agent key is needed. Set the central agent's OTLP endpoint:
-
-```bash
-helm upgrade --install leansignal-agent-edge \
-  oci://ghcr.io/leansignal/charts/leansignal-agent \
-  -n leansignal --create-namespace \
-  --set leansignal.agentName="edge-cluster-1" \
-  --set leansignal.centralAgentGrpcUrl="central-agent.central-ns.svc:4317"
-```
-
-Setting `leansignal.centralAgentGrpcUrl` (or `leansignal.mode=edge`) switches the
-rendered pipeline to the edge forwarder and leaves the bundled VM off. The central
-agent's OTLP Service must be reachable and is unauthenticated by design (keep it
-in-cluster / on a trusted network). The wrapper equivalent is
-`k8s-install.sh --agent-name NAME --central-url HOST:PORT`.
-
-An edge release is how a **second cluster** reports to one central agent: its
-node collectors send to the edge Deployment, which forwards everything — their
-pod logs included, mind the egress — to the central. Give each cluster its own
-`clusterName`; the central keeps each cluster's name on its data and stamps its
-own only on what it produces itself.
+**GitOps (Argo CD, Flux) and `helm template`:** set `nodeCollector.mode`
+explicitly (`full` or `kubeletOnly`) — see [why](#modes-and-pod-security).
 
 ## Node collector
 
@@ -95,6 +116,10 @@ which cannot run DaemonSets, are skipped). Each pod collects its node:
 | `filelog` | every container's logs (`/var/log/pods`), with workload labels | `/var/log/pods`, read-only, and a directory for read offsets |
 | `k8sattributes` | `k8s_deployment_name` & co. on pod metrics and logs; pod logs get the workload as `service_name` | RBAC to watch the node's pods |
 
+There is no host filesystem or network scraper: the host root filesystem is
+never mounted, and the pod has its own network namespace. Node filesystem and
+network come from the kubelet (`k8s_node_filesystem_*`, `k8s_node_network_*`).
+
 It forwards everything over OTLP to the agent's Service and **has no control
 channel, no agent key and no tenant** — it does not count as an agent. Its data
 carries `leansignal_agent_name="<cluster>/<node>"`, `host_name=<node>`,
@@ -106,6 +131,13 @@ collector from **one release per cluster**, and turn off any pod-log or
 `hostmetrics` shipping you already run into this agent (promtail/alloy, your own
 DaemonSet) — or set `nodeCollector.logs.enabled=false` /
 `nodeCollector.hostMetrics.enabled=false` — or everything arrives twice.
+
+Container logs land in the local Loki as streams labelled
+`k8s_cluster_name`, `k8s_namespace_name`, `k8s_pod_name`,
+`k8s_container_name`, the workload (`k8s_deployment_name`,
+`k8s_statefulset_name`, `k8s_daemonset_name`, `k8s_job_name` or
+`k8s_cronjob_name`) and `service_name` (the workload's name, else the
+container's). Only the streams you demand leave the cluster.
 
 ### Modes and Pod Security
 
@@ -120,66 +152,205 @@ mount. Container log files are `0640 root:root`, hence uid 0 — with no
 capabilities, root can read files it owns and nothing more, which is also why
 only those paths are mounted and never the host root filesystem (the kubelet's
 credentials, other pods' Secrets). The agent's own pods keep satisfying
-`restricted` either way.
+`restricted` either way. Turning off both `hostMetrics` and `logs` in mode
+`full` also leaves no hostPath, and the pod runs as uid 65532.
 
 `auto` reads the release namespace's `pod-security.kubernetes.io/enforce`
-label at install/upgrade time, and the install notes say when it fell back to
-kubelet-only and what to do: label the namespace `privileged` and run the same
-`helm upgrade` again, or install the chart into a dedicated `privileged`
-namespace. Two things it cannot see:
+label at install/upgrade time (Helm `lookup`, which needs `get` on namespaces),
+and the install notes say when it fell back to kubelet-only and what to do:
+label the namespace `privileged` and run the same `helm upgrade` again, or
+install the chart into a dedicated `privileged` namespace. Two things it cannot
+see:
 
 - **GitOps and offline renders** — `helm template`, Argo CD, Flux, `--dry-run`
   have no cluster to ask and get `full`. **Set `nodeCollector.mode`
   explicitly there.**
 - **Cluster-wide Pod Security defaults** — RKE2 with the CIS profile and k3s
-  hardened enforce `restricted` on unlabelled namespaces. Label the namespace
-  `privileged` (a namespace label wins over the default) or use `kubeletOnly`.
+  hardened enforce `restricted` on unlabelled namespaces (Talos enforces
+  `baseline`). Label the namespace `privileged` (a namespace label wins over
+  the default) or use `kubeletOnly`.
 
 If the DaemonSet shows `DESIRED > 0` but `READY 0`, the pods were rejected:
 `kubectl -n leansignal get events --field-selector reason=FailedCreate`.
 
 ### Settings
 
-```yaml
-nodeCollector:
-  enabled: true          # false: no DaemonSet; the agent scrapes its own node's kubelet
-  mode: auto             # full | kubeletOnly | auto
-  kubeletStats:
-    insecureSkipVerify: true   # kubelet certs are self-signed on kubeadm/kind; false where the cluster CA signs them
-    caFile: ""                 # or a CA bundle (mount it with extraVolumes/extraVolumeMounts)
-    volumes:
-      enabled: false           # PVC fill metrics; needs nodes/pods (>= 1.33) or rbac.kubeletProxy
-  hostMetrics:
-    enabled: true
-  logs:
-    enabled: true
-    excludeNamespaces: [kube-system]
-    checkpoints:
-      enabled: true            # read offsets in /var/lib/leansignal-agent/<ns>_<release> on the node
-  resources:
-    requests: { cpu: 100m, memory: 128Mi }
-    limits: { cpu: "1", memory: 512Mi }
-  priorityClassName: ""        # e.g. system-node-critical
-  tolerations: [{ operator: Exists }]
+All under `nodeCollector.`; the chart's
+[`values.yaml`](../deploy/helm/leansignal-agent/values.yaml) explains each.
+
+| Value | Default | Purpose |
+|---|---|---|
+| `enabled` | `true` | `false`: no DaemonSet; the agent scrapes its own node's kubelet (`receivers.kubeletStats`), as before 0.10 |
+| `mode` | `auto` | `full`, `kubeletOnly` or `auto` — see above |
+| `kubeletStats.enabled` / `.collectionInterval` | `true` / `30s` | kubelet node, pod and container metrics |
+| `kubeletStats.endpoint` | `https://${env:K8S_NODE_IP}:10250` | IPv6 single-stack clusters: `https://[${env:K8S_NODE_IP}]:10250` |
+| `kubeletStats.insecureSkipVerify` | `true` | kubelet serving certificates are self-signed on kubeadm, kind and minikube; `false` verifies against the ServiceAccount CA, or set `kubeletStats.caFile` |
+| `kubeletStats.volumes.enabled` | `false` | PVC fill metrics (`k8s_volume_*`); needs the kubelet's `/pods`: RBAC `nodes/pods` (Kubernetes 1.33+, granted by the chart) or `nodes/proxy` before (`rbac.kubeletProxy`) |
+| `hostMetrics.enabled` / `.collectionInterval` | `true` / `30s` | host metrics (mode `full` only) |
+| `logs.enabled` | `true` | container logs (mode `full` only, and only with the top-level `logs.enabled`) |
+| `logs.excludeNamespaces` | `[kube-system]` | namespaces whose pod logs are skipped |
+| `logs.maxLogSize` | `102400` | longer lines are truncated |
+| `logs.checkpoints.enabled` / `.hostPath` | `true` / `/var/lib/leansignal-agent` | keep read offsets on the node, in `<hostPath>/<namespace>_<release>`; off, a restarted collector starts at the end of each file |
+| `logs.dockerContainers` | `false` | also mount `/var/lib/docker/containers`, for nodes running Docker Engine through cri-dockerd |
+| `k8sAttributes.enabled` | `true` | workload names and `service_name` on pod data |
+| `seLinuxType` | `""` (`spc_t` with `openshift.enabled`) | SELinux type for mode `full` on SELinux-enforcing nodes |
+| `podSecurityContext` | `{}` (automatic, by mode) | a non-empty map replaces the automatic one verbatim |
+| `resources` | requests 100m / 128Mi, limits 1 CPU / 512Mi | keep a memory limit: the memory limiter works in % of it |
+| `gomemlimit` | `400MiB` | keep at ~75-80% of the memory limit |
+| `exporter.queueSizeBytes` | `32000000` | per-node buffer while the agent is unreachable |
+| `existingConfigMap` | `""` | your own node collector config (a `config.yaml` key) instead of the rendered one |
+| `priorityClassName`, `nodeSelector`, `tolerations`, `affinity`, `updateStrategy`, `podAnnotations`, `podLabels`, `extraEnv`, `extraVolumes`, `extraVolumeMounts` | | as usual; `tolerations` default to every taint, `nodeSelector` to Linux, `affinity` excludes Fargate and virtual nodes |
+| `serviceAccount.create` / `.name`, `rbac.create`, `rbac.kubeletProxy` | `true`, `""`, `true`, `false` | its own ServiceAccount and ClusterRole |
+
+The node collector's config is Helm-only: it has no control channel, so it is
+not editable from the LeanSignal app.
+
+### Security
+
+| | Agent | Node collector, `full` | Node collector, `kubeletOnly` |
+|---|---|---|---|
+| Runs as | uid 65532 | uid 0, no capabilities | uid 65532 |
+| Pod Security | fits `restricted` | needs `privileged` | fits `restricted` |
+| Host paths | none | `/proc`, `/sys`, `/var/log/pods` read-only; the offsets directory read-write | none |
+| Kubernetes API | get/list/watch of cluster objects for `k8s_cluster` | `nodes/stats` get; pods and namespaces get/list/watch (it watches its own node's pods) | the same |
+| Agent key | yes — the only pod that has it | no | no |
+| Network | out to LeanSignal on 443; serves OTLP and Loki push in-cluster | its node's kubelet on 10250 and the agent's Service on 4317 | the same |
+
+No ServiceAccount of the chart gets `nodes/proxy` (it allows exec into any
+container on a node) unless you set `nodeCollector.rbac.kubeletProxy` for PVC
+metrics on clusters older than 1.33. Pod logs can contain secrets: they stay in
+the local Loki for about an hour and leave the cluster only when demanded;
+exclude namespaces you never want read with `nodeCollector.logs.excludeNamespaces`.
+Whoever can change the node collector's image or values can read every pod log
+on the node, as with any log agent — use `kubeletOnly` where that is not
+acceptable.
+
+**NetworkPolicy:** in-cluster OTLP is plaintext and unauthenticated, as usual
+for in-cluster collectors. `networkPolicy.enabled=true` restricts ingress to the
+agent pod to its OTLP (and Loki push) ports, from `networkPolicy.otlpFrom`
+(default: every namespace); this release's node collectors are always allowed.
+
+## Platform notes
+
+Notes marked *not yet verified* come from the platform's documentation, not a
+test install.
+
+- **EKS (managed or self-managed node groups):** works as is; EKS sets no
+  cluster-wide Pod Security default. **Fargate** cannot run DaemonSets: its
+  nodes are excluded by the default affinity, and Fargate pods appear in
+  cluster state and can send OTLP, but get no kubelet metrics or pod logs. Run
+  the agent on EC2 nodes (its PVC needs EBS; install the EBS CSI driver add-on
+  if there is no working default StorageClass). **Bottlerocket / Auto Mode**
+  (*not yet verified*): do not set `nodeCollector.seLinuxType`; if the node
+  collector logs `permission denied` on `/var/log/pods` or cannot create its
+  checkpoint directory, use `kubeletOnly` or
+  `nodeCollector.logs.checkpoints.enabled=false`.
+- **AKS:** works as is on Linux node pools. Windows pools are skipped
+  (`nodeSelector`), virtual nodes (ACI) are excluded by the affinity. Azure
+  Policy pod-security initiatives can deny host paths or root containers:
+  exempt the namespace, or use `kubeletOnly`. Node pools with kubelet serving
+  certificate rotation have cluster-CA-signed kubelet certificates, so
+  `nodeCollector.kubeletStats.insecureSkipVerify=false` is expected to work
+  (*not yet verified*).
+- **GKE Standard:** works as is. `insecureSkipVerify=false` is expected to
+  work (*not yet verified*).
+- **GKE Autopilot** (*not yet verified*): only read-only host paths under
+  `/var/log` are allowed, enforced by Autopilot's own admission, which `auto`
+  cannot see. Set:
+
+  ```yaml
+  nodeCollector:
+    mode: full
+    hostMetrics: { enabled: false }
+    logs:
+      checkpoints: { enabled: false }   # no writable host path: a restart resumes at the end of each file
+  ```
+
+  Never set `nodeCollector.rbac.kubeletProxy` there (Autopilot forbids
+  `nodes/proxy`); `kubeletStats.volumes` needs Kubernetes 1.33+.
+- **k3s:** works as is. Hardened (CIS) installs enforce `restricted`
+  cluster-wide through `psa.yaml`: label the namespace `privileged`, or add it
+  to the exemptions there. Kubelet certificates are signed by the server CA,
+  so `insecureSkipVerify=false` is expected to work (*not yet verified*).
+- **RKE2:** `profile: cis` enforces `restricted` cluster-wide through
+  `rke2-pss.yaml`: label the namespace or exempt it there. With
+  `selinux: true`, set `nodeCollector.seLinuxType=spc_t`, or reading pod logs
+  fails with `permission denied` even as root. RKE2 ships no default
+  StorageClass.
+- **OpenShift** (*not yet verified*): `--set openshift.enabled=true` creates a
+  SecurityContextConstraints for the node collector in mode `full` (hostPath,
+  any uid, SELinux `spc_t`; not privileged, no host namespaces or
+  capabilities), drops the fixed uids from the agent, Loki, Tempo and
+  kubelet-only node collector pods so the default `restricted-v2` SCC assigns
+  them, and sets `k8s_cluster` to `distribution: openshift`. The bundled
+  VictoriaMetrics adapts by itself on a live install; for offline renders add
+  `--set global.compatibility.openshift.adaptSecurityContext=force`. Don't use
+  an `openshift-*` namespace, and set `nodeCollector.mode` explicitly
+  (OpenShift manages Pod Security labels itself). Kubelet TLS: keep
+  `insecureSkipVerify: true`, or copy the `kubelet-serving-ca` ConfigMap from
+  `openshift-config-managed` into the release namespace and mount it:
+
+  ```yaml
+  nodeCollector:
+    kubeletStats:
+      insecureSkipVerify: false
+      caFile: /etc/kubelet-ca/ca-bundle.crt
+    extraVolumes:
+      - name: kubelet-ca
+        configMap: { name: kubelet-serving-ca }
+    extraVolumeMounts:
+      - { name: kubelet-ca, mountPath: /etc/kubelet-ca, readOnly: true }
+  ```
+
+- **SELinux-enforcing nodes elsewhere** (RHEL family): set
+  `nodeCollector.seLinuxType=spc_t` too.
+- **kind, minikube, Docker Desktop:** work as is; kubelet certificates are
+  self-signed (keep `insecureSkipVerify: true`), and host metrics show the
+  Docker host or VM, the same for every node. Where the runtime is Docker
+  Engine through cri-dockerd (minikube's `docker` runtime, for example),
+  `/var/log/pods` holds symlinks into `/var/lib/docker/containers`: set
+  `nodeCollector.logs.dockerContainers=true`.
+- **Windows nodes** are skipped everywhere: the image is Linux-only.
+
+## Edge releases (another cluster)
+
+An **edge** release forwards OTLP to a central agent instead of running the
+full pipeline — no local stores, tracker, demand filter, or control channel, so
+no tenant, dataplane, or agent key is needed. It is how a **second cluster**
+reports to one central agent:
+
+```bash
+kubectl create namespace leansignal
+kubectl label namespace leansignal pod-security.kubernetes.io/enforce=privileged
+
+helm upgrade --install leansignal-agent \
+  oci://ghcr.io/leansignal/charts/leansignal-agent \
+  -n leansignal \
+  --set leansignal.centralAgentGrpcUrl="central-agent.example.internal:4317" \
+  --set victoria-metrics-single.enabled=false \
+  --set clusterName="prod-us1"
 ```
 
-See the chart's [`values.yaml`](../deploy/helm/leansignal-agent/values.yaml) for
-the rest (`seLinuxType`, `podSecurityContext`, `nodeSelector`, `affinity`,
-`extraEnv`, `existingConfigMap`, ...).
+Setting `leansignal.centralAgentGrpcUrl` (or `leansignal.mode=edge`) switches the
+rendered pipeline to the edge forwarder. The central agent's OTLP Service must
+be reachable from this cluster and is unauthenticated by design (keep it on a
+trusted network). The wrapper equivalent is
+`k8s-install.sh --agent-name NAME --central-url HOST:PORT --cluster-name NAME`.
 
-**OpenShift:** `--set openshift.enabled=true` creates a SecurityContextConstraints
-for the node collector in mode `full` (hostPath, any uid, SELinux `spc_t`; not
-privileged, no host namespaces or capabilities), drops the fixed uids from the
-agent, Loki and Tempo pods so the default `restricted-v2` SCC assigns them, and
-sets `k8s_cluster` to `distribution: openshift`. The bundled VictoriaMetrics
-adapts by itself on a live install; for offline renders add
-`--set global.compatibility.openshift.adaptSecurityContext=force`. SELinux
-nodes elsewhere (RKE2 with SELinux, RHEL) need `nodeCollector.seLinuxType=spc_t`
-to read pod logs.
-
-**NetworkPolicy:** `networkPolicy.enabled=true` restricts ingress to the agent
-pod to its OTLP (and Loki push) ports, from `networkPolicy.otlpFrom` (default:
-every namespace); the node collectors are always allowed.
+- The edge release runs its own `k8s_cluster` receiver and node collectors;
+  they send to the edge Deployment, which forwards metrics, logs and traces to
+  the central agent. Every node keeps its own identity labels (the edge inserts,
+  never overwrites).
+- Give each cluster its **own `clusterName`**: the central keeps each cluster's
+  name on its data and stamps its own only on what it produces itself.
+- **Bandwidth:** every pod log line of the edge cluster crosses the network to
+  the central. Trim it with `nodeCollector.logs.excludeNamespaces`, or set
+  `nodeCollector.logs.enabled=false`. If the central runs with
+  `logs.enabled=false` (or `traces.enabled=false`), set the same on the edge
+  release, or the central refuses every batch.
+- An edge release in the **same** cluster as its central (e.g. another
+  namespace) must set `nodeCollector.enabled=false`: one release per cluster
+  runs the node collector.
 
 ## Config persistence & owning the config
 
@@ -198,7 +369,11 @@ config:
 
 The chart then renders no ConfigMap and mounts yours instead. (With a managed
 ConfigMap the Deployment's `checksum/config` annotation rolls the pod on config
-changes; with an external one you trigger the rollout yourself.)
+changes; with an external one you trigger the rollout yourself.) An agent config
+you own must keep accepting what the node collectors send — see the list under
+[Upgrading from 0.9.x to 0.10](#upgrading-from-09x-to-010).
+`nodeCollector.existingConfigMap` does the same for the node collectors; start
+from the rendered `<release>-leansignal-agent-node` ConfigMap.
 
 ### Editing the config from the LeanSignal app
 
@@ -291,7 +466,9 @@ The chart's logs and traces pipelines are **enabled by default** (`logs.enabled`
 and `localTempo.deploy` both default to **true**, so a bundled Loki and Tempo
 (ClusterIP, ~1h window each) are deployed alongside the collector in central mode.
 The agent writes every log stream / span to the local store and forwards only the
-demanded subset to the tenant store — the same pattern as metrics.
+demanded subset to the tenant store — the same pattern as metrics. Container logs
+reach it from the [node collector](#node-collector); in edge mode the logs and
+traces pipelines forward to the central agent instead.
 
 **To bring your own** Loki/Tempo, set its `writeEndpoint`; that alone disables the
 bundled store (you are pointing the agent elsewhere):
@@ -342,6 +519,20 @@ The chart also exposes the agent's **Loki push receiver** (promtail/alloy-style
 shippers) on the OTLP Service — ports **3500** (HTTP) / **3600** (gRPC) — whenever
 `logs.enabled` and the `loki` receiver are on (central mode).
 
+## Sizing
+
+- **Node collector:** the defaults (requests 100m CPU / 128Mi, limits 1 CPU /
+  512Mi, `gomemlimit: 400MiB`) suit typical nodes. Raise the memory limit to
+  `1Gi` on nodes with more than about 110 pods or heavy log volume, keeping
+  `nodeCollector.gomemlimit` at about 80% of it.
+- **Agent:** every pod log line and every node's metrics pass through it. On
+  busy clusters raise `resources` (default limits 2 CPU / 2Gi) and
+  `localLoki.resources` (default limit 512Mi).
+- **Local Loki** keeps one stream per pod container and accepts up to 32 MB/s.
+  Shed noise with `nodeCollector.logs.excludeNamespaces`.
+- What counts against your plan is the **demanded** volume, not what the
+  cluster produces.
+
 ## What gets created
 
 Every name below is `<release>-leansignal-agent…` — this chart's fullname helper
@@ -380,18 +571,27 @@ configure. Verify:
 
 ```bash
 kubectl -n leansignal rollout status deploy/leansignal-agent-leansignal-agent
-kubectl -n leansignal rollout status ds/leansignal-agent-leansignal-agent-node   # one pod per node
+kubectl -n leansignal rollout status ds/leansignal-agent-leansignal-agent-node   # DESIRED = READY = Linux nodes
 kubectl -n leansignal logs -l app.kubernetes.io/instance=leansignal-agent,app.kubernetes.io/component=agent -f   # connection + index sync counts
+# node collectors: no "permission denied", no "x509", no export errors
+kubectl -n leansignal logs -l app.kubernetes.io/instance=leansignal-agent,app.kubernetes.io/component=node-collector --prefix --tail=20
 
 # query the local store via a port-forward
 kubectl -n leansignal port-forward svc/leansignal-agent-victoria-metrics-single-server 8428:8428 &
-curl -s http://127.0.0.1:8428/api/v1/label/__name__/values
+# one row per node (the node collectors' kubelet stats)
+curl -s http://127.0.0.1:8428/api/v1/query --data-urlencode 'query=count by (k8s_node_name) (k8s_node_cpu_usage)'
+# one "central" (the agent) and one "edge" per node (the node collectors)
+curl -s http://127.0.0.1:8428/api/v1/query --data-urlencode 'query=count by (leansignal_mode, leansignal_agent_name) (otelcol_process_uptime_seconds_total)'
+
+# pod logs: the namespaces with streams in the local Loki
+kubectl -n leansignal port-forward svc/leansignal-agent-leansignal-agent-loki 3100:3100 &
+curl -s http://127.0.0.1:3100/loki/api/v1/label/k8s_namespace_name/values
 ```
 
-Send your own app telemetry (metrics, and — once you've wired up a local
-Loki/Tempo above — logs and traces) to the in-cluster OTLP service
-`leansignal-agent-leansignal-agent.leansignal.svc:4317` (gRPC) / `:4318` (HTTP); log shippers can
-push to the Loki receiver on `:3500` (HTTP) / `:3600` (gRPC).
+Send your own app telemetry (metrics, logs and traces) to the in-cluster OTLP
+service `leansignal-agent-leansignal-agent.leansignal.svc:4317` (gRPC) / `:4318`
+(HTTP); log shippers can push to the Loki receiver on `:3500` (HTTP) / `:3600`
+(gRPC). Container logs need no shipper: the node collector reads them.
 
 ## Manage
 
@@ -400,13 +600,15 @@ Names below assume the documented release name `leansignal-agent` — see
 
 ```bash
 # STATUS — everything the chart owns
-kubectl -n leansignal get pods,deploy,sts,svc,cm
+kubectl -n leansignal get pods,deploy,ds,sts,svc,cm
 
 # LIVE LOGS (per component). The collector is selected by label: its
 # Deployment's selector also matches the Loki/Tempo pods, so `logs deploy/…`
 # can land on one of those instead.
 kubectl -n leansignal logs -l app.kubernetes.io/instance=leansignal-agent,app.kubernetes.io/component=agent -f   # collector
 kubectl -n leansignal logs -l app.kubernetes.io/instance=leansignal-agent,app.kubernetes.io/component=node-collector --prefix --tail=20   # node collectors
+kubectl -n leansignal logs "$(kubectl -n leansignal get pod -o name --field-selector spec.nodeName=NODE \
+  -l app.kubernetes.io/instance=leansignal-agent,app.kubernetes.io/component=node-collector)"   # the one on NODE
 kubectl -n leansignal logs deploy/leansignal-agent-leansignal-agent-loki -f   # local log store
 kubectl -n leansignal logs deploy/leansignal-agent-leansignal-agent-tempo -f  # local trace store
 kubectl -n leansignal logs sts/leansignal-agent-victoria-metrics-single-server -f
@@ -429,27 +631,32 @@ kubectl -n leansignal port-forward "$(kubectl -n leansignal get pod -o name \
 ```
 
 > **Keep `replicaCount: 1`.** The edge controller and metrics tracker assume one
-> process per agent — scaling the Deployment breaks index sync.
+> process per agent — scaling the Deployment breaks index sync. (The DaemonSet
+> is separate and follows your nodes.)
 
 ### Configuration
 
-Configuration is **Helm values**, not files edited in place — the collector config
-is a rendered ConfigMap, so hand-editing it is undone by the next `helm upgrade`
-unless you own it out-of-band via `config.existingConfigMap`, or move it onto its
-own volume with `config.writable: true` and edit it from the LeanSignal app
+Configuration is **Helm values**, not files edited in place — the collector
+configs are rendered ConfigMaps, so hand-editing them is undone by the next
+`helm upgrade` unless you own the agent's out-of-band via
+`config.existingConfigMap` (the node collector's via
+`nodeCollector.existingConfigMap`), or move the agent's onto its own volume with
+`config.writable: true` and edit it from the LeanSignal app
 (see [Config persistence](#config-persistence--owning-the-config)).
 
 ```bash
-# see the rendered collector config
+# see the rendered collector configs
 kubectl -n leansignal get cm leansignal-agent-leansignal-agent -o jsonpath='{.data.config\.yaml}'
+kubectl -n leansignal get cm leansignal-agent-leansignal-agent-node -o jsonpath='{.data.config\.yaml}'
 
 # change a value and roll it out (same chart version, so --reuse-values is safe)
 helm upgrade leansignal-agent oci://ghcr.io/leansignal/charts/leansignal-agent \
   --namespace leansignal --version <installed-chart-version> --reuse-values --set <key>=<value>
 ```
 
-A `helm upgrade` that changes the ConfigMap restarts the pod automatically; if you
-rotate an external Secret instead, restart it yourself with `rollout restart`.
+A `helm upgrade` that changes a rendered ConfigMap restarts its pods
+automatically; if you rotate an external Secret instead, restart them yourself
+with `rollout restart`.
 
 ## Change the agent key or tenant
 
@@ -464,6 +671,7 @@ helm upgrade leansignal-agent oci://ghcr.io/leansignal/charts/leansignal-agent \
 If you supply the key via an existing Secret (see "Using an existing Secret" above),
 rotate that Secret instead and restart:
 `kubectl -n leansignal rollout restart deploy/leansignal-agent-leansignal-agent`.
+The node collectors hold no key and need no restart.
 
 ## Upgrading
 
@@ -478,27 +686,126 @@ VM distinction.
 Use `--reset-then-reuse-values` (Helm >= 3.14) or pass your values file with
 `-f`. Plain `--reuse-values` also reuses the **old chart's defaults**, so
 settings a new chart version adds are missing: from 0.9.x that means no node
-collector, and the agent keeps scraping only its own node's kubelet.
+collector, and the agent keeps scraping only its own node's kubelet. (With
+`--reuse-values --set nodeCollector.enabled=true` the chart fills in the node
+collector's defaults itself.)
 
-**Upgrading to 0.10** (the node collector):
+### Upgrading from 0.9.x to 0.10
 
-- Label the namespace `privileged` first if you want host metrics and pod logs
-  (see [Modes and Pod Security](#modes-and-pod-security)); otherwise mode
-  `auto` runs the node collector kubelet-only.
-- Every pod log of the cluster now flows into the local Loki: remove any
-  pod-log or `hostmetrics` DaemonSet you ran per the Host Metrics or Logs docs,
-  or turn the matching `nodeCollector.*` source off.
-- Identity changes once: the agent's `host_name` (was the pod name) and, without
-  `leansignal.agentName`, its `leansignal_agent_name` (was the node name) become
-  the cluster name, and `k8s_cluster` drops `container_id`. Adjust alerts that
-  filter on the old values.
-- With `config.existingConfigMap` / `config.writable` the agent's config does
-  not follow the chart: make it accept OTLP metrics and logs, set
-  `max_recv_msg_size_mib: 16`, drop its `kubeletstats` — the install notes list
-  everything.
+Charts up to 0.9 ran the agent alone, scraping only the kubelet of its own node.
+Before upgrading:
+
+1. **Decide the node collector's mode.** For host metrics and pod logs, label
+   the namespace first:
+   `kubectl label namespace leansignal pod-security.kubernetes.io/enforce=privileged --overwrite`.
+   A namespace enforcing `baseline` or `restricted` (supported since 0.8.4)
+   gets `kubeletOnly`, and the install notes say so. GitOps: set
+   `nodeCollector.mode` explicitly.
+2. **Set `clusterName`** in the same upgrade, e.g. `--set clusterName=prod-eu1`
+   (else it is `leansignal.agentName`, then the release name).
+3. **Remove collectors you ran yourself for the same data.** A `hostmetrics`
+   or `filelog` DaemonSet deployed per the Host Metrics or Logs docs, or
+   promtail/Alloy shipping pod logs to the agent's Loki push port, now
+   duplicates the node collector: every node's metrics and every pod log line
+   would arrive twice. Remove it after the upgrade, e.g.
+   `kubectl get ds -A | grep -Ei 'otel|hostmetrics|promtail|alloy|fluent'` to
+   find it and `helm uninstall` / `kubectl delete ds` it — or keep yours and
+   turn the chart's off with `nodeCollector.hostMetrics.enabled=false` /
+   `nodeCollector.logs.enabled=false`.
+
+What changes:
+
+- A DaemonSet appears, and the agent stops scraping its own node's kubelet
+  (its ClusterRole drops `nodes/stats`). Kubelet series now come from every
+  node, with `leansignal_mode="edge"`, `host_name=<node>` and
+  `leansignal_agent_name="<cluster>/<node>"`.
+- **Every pod log of the cluster** flows into the local Loki (minus
+  `kube-system`): expect more load on the agent and its Loki — see
+  [Sizing](#sizing).
+- **Identity labels change once.** Everything gains `k8s_cluster_name`. The
+  agent's `host_name` changes from the pod name to the cluster name and, unless
+  you set `leansignal.agentName`, its `leansignal_agent_name` from its node's
+  name to the cluster name. `k8s_cluster` drops `container_id`, so container
+  series lose that label. Adjust alerts and saved queries that filter on them.
+- The agent's Service now selects only the agent pod (it also sent part of the
+  OTLP/HTTP traffic to the local Tempo), so it has no endpoints for a few
+  seconds during the rollout; OTLP clients retry.
+- The agent's ClusterRole no longer grants `nodes/proxy`.
+
+**Edge releases** (other clusters forwarding to a central agent) upgrade the
+same way, in either order relative to the central — they cap their batches at
+~3 MB, under the old 4 MiB limit. After the upgrade they:
+
+- run node collectors too (label their namespace; set `clusterName`), so
+  **every pod log line of that cluster crosses to the central** — trim with
+  `nodeCollector.logs.excludeNamespaces` or turn pod logs off;
+- forward their logs and traces (before 0.10 they were lost with
+  `Unimplemented … LogsService`): if the central runs with
+  `logs.enabled=false` or `traces.enabled=false`, set the same on the edge
+  release, or the central refuses every batch;
+- stamp their own `k8s_cluster_name`. Data from edge releases still on 0.9
+  carries none — the central does not relabel other clusters' data with its own
+  name.
+
+**`config.existingConfigMap` / `config.writable`:** the agent's config does not
+follow the chart (with `writable`, the PVC copy was seeded once), so the upgrade
+cannot change it. Edit it yourself, or for `writable` delete `config.yaml` from
+the volume and restart to re-seed it from the chart. It must:
+
+- accept OTLP metrics **and** logs from the node collectors — `otlp` in the
+  `metrics/all` and `logs/all` pipelines (else set
+  `nodeCollector.logs.enabled=false`);
+- set `max_recv_msg_size_mib: 16` on the `otlp` receiver's gRPC protocol;
+- have no `kubeletstats` receiver (the node collectors scrape every kubelet;
+  the agent's own node would be counted twice);
+- configure `k8s_cluster` with `allocatable_types_to_report: [cpu, memory,
+  ephemeral-storage, pods]`, `node_conditions_to_report: [Ready,
+  MemoryPressure, DiskPressure, PIDPressure]` and the `container.id`
+  resource attribute disabled — the Kubernetes integration's panels use them;
+- stamp `k8s.cluster.name` on its own data (compare with the rendered
+  `helm template` output of the chart for the `transform/cluster_name`
+  processor).
+
+The install notes repeat this list.
+
+To keep 0.9's behaviour instead, upgrade with `--set nodeCollector.enabled=false`.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| DaemonSet `READY` stays `0`; events show `FailedCreate … violates PodSecurity` | The namespace or a cluster-wide default enforces `baseline`/`restricted`, and `auto` could not see it | Label the namespace `privileged`, or set `nodeCollector.mode=kubeletOnly` — see [Modes and Pod Security](#modes-and-pod-security) |
+| The install notes warn that the node collector runs kubelet-only | The namespace enforces `baseline` or `restricted` | Expected; for host metrics and pod logs, label the namespace and run the same `helm upgrade` again |
+| Kubelet metrics arrive, but no pod logs and no `system_*` metrics | The node collector runs `kubeletOnly` | As above |
+| `permission denied` on `/var/log/pods` | SELinux-enforcing nodes, or a custom non-root `nodeCollector.podSecurityContext` | `nodeCollector.seLinuxType=spc_t`; remove the custom security context |
+| No pod logs on cri-dockerd nodes; `/var/log/pods/*/*/*.log` are dangling symlinks in the pod | The files live under `/var/lib/docker/containers` | `nodeCollector.logs.dockerContainers=true` |
+| `x509: certificate signed by unknown authority` (or `cannot validate certificate`) from `kubeletstats` | Kubelet TLS verification is on without the right CA | `nodeCollector.kubeletStats.insecureSkipVerify=true`, or set `nodeCollector.kubeletStats.caFile` |
+| `403 Forbidden` for `nodes/stats` | The node collector's RBAC was not created | Keep `nodeCollector.rbac.create=true`, or grant `nodes/stats` to its ServiceAccount |
+| The whole kubelet scrape fails after enabling `kubeletStats.volumes` | The kubelet's `/pods` is forbidden: `nodes/pods` (1.33+) or `nodes/proxy` (older) | `nodeCollector.rbac.kubeletProxy=true` on older clusters, or turn volumes off |
+| Node collectors log export errors to `leansignal-agent-leansignal-agent.leansignal.svc:4317` | The agent is not ready, or a NetworkPolicy of yours blocks the node collectors | Check the agent pod; allow pods labelled `app.kubernetes.io/component: node-collector` in your policies |
+| `Unimplemented … LogsService` in node collector logs | The agent accepts no OTLP logs (`logs.enabled=false` on its side, or a hand-managed config) | `nodeCollector.logs.enabled=false`, or add `otlp` to the agent's `logs/all` pipeline |
+| `ResourceExhausted … larger than max` | A hand-managed agent config still has gRPC's 4 MiB receive limit | `max_recv_msg_size_mib: 16` on its `otlp` gRPC protocol |
+| A node's values are doubled, or nodes appear twice | Two sources for one node: a hand-managed agent config still running `kubeletstats`, your own `hostmetrics` DaemonSet, or a second release with the node collector | Remove the extra source; one release per cluster runs the node collector |
+| Every pod log line appears twice | Your own `filelog` collector or promtail/Alloy also ships pod logs | Remove it, or `nodeCollector.logs.enabled=false` |
+| `host_name` is a pod name on node collector data | A `nodeCollector.existingConfigMap` without the `env` resource detector | Start from the rendered node collector config |
+| No `system_filesystem_*` / `system_network_*` from the node collector | By design: no host root filesystem, own network namespace | Use `k8s_node_filesystem_*` and `k8s_node_network_*` |
+| No node collector on Fargate, virtual or Windows nodes | By design: they cannot run it | Their pods still appear in cluster state |
+| Lines missing after a node collector restart | Checkpoints are off (`nodeCollector.logs.checkpoints.enabled=false`) | Turn them on where host paths are writable |
+| Node CPU %, pressure or the cluster filter empty in the Kubernetes integration | A hand-managed agent config lacks the chart's `k8s_cluster` settings or the cluster name | See the `config.existingConfigMap` list under [Upgrading](#upgrading-from-09x-to-010) |
+| The agent flaps between Connected and Disconnected (`superseded by a newer connection`) | Two agents use the same key — e.g. the chart installed twice | Give every release its own key |
 
 ## Uninstall
 
 ```bash
 helm uninstall leansignal-agent -n leansignal
 ```
+
+This removes everything in [What gets created](#what-gets-created) except the
+VictoriaMetrics PVC (delete it with `kubectl -n leansignal delete pvc …`, or
+delete the namespace), the namespace and its Pod Security label, and — in mode
+`full` — the read-offset directory on each node,
+`/var/lib/leansignal-agent/leansignal_leansignal-agent`. It holds a few
+kilobytes; to remove it, e.g.
+`kubectl debug node/NODE -it --image=busybox -- rm -rf /host/var/lib/leansignal-agent/leansignal_leansignal-agent`.
+The agent stays listed under **Agents** as disconnected until you delete it
+there.

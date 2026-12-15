@@ -75,6 +75,13 @@ shared store. The central agent's OTLP receiver is open and unauthenticated by
 design — keep it on a trusted/internal network. See
 [docs/configuration.md](docs/configuration.md).
 
+On **Kubernetes** the Helm chart runs one central agent per cluster plus a
+**node collector** on every node — edge-style forwarders (kubelet and host
+metrics, container logs) with no agent key or control channel, so they never
+count as agents. A release in another cluster can run in edge mode and forward
+that cluster to the central one; every cluster's data carries its own
+`k8s_cluster_name`.
+
 ## Quick start
 
 > **Managing an install** — how to check service **status**, **start/stop/restart**
@@ -87,9 +94,9 @@ design — keep it on a trusted/internal network. See
 ### Kubernetes (Helm)
 
 You only need your **agent key** and your **tenant** — the gRPC control host
-(`<tenant>-grpc.<domain>`) and the ingest host (`<tenant>-ingest.<domain>`) are
-derived (domain defaults to `eu11.leansignal.io`; override with
-`--set leansignal.domain=…`).
+(`<tenant>-grpc.<region>`) and the ingest hosts
+(`<tenant>-{metrics,logs,traces}-ingest.<region>`) are derived, with the region
+resolved from LeanSignal at startup (pin it with `--set leansignal.domain=…`).
 
 ```bash
 kubectl create namespace leansignal
@@ -99,17 +106,20 @@ helm upgrade --install leansignal-agent \
   --namespace leansignal \
   --set leansignal.tenant="YOUR_TENANT" \
   --set leansignal.agentKey.value="YOUR_KEY" \
-  --set clusterName="prod-eu1" \
-  --set victoria-metrics-single.enabled=true
+  --set clusterName="prod-eu1"
 ```
 
-Besides the agent, the chart runs a **node collector** on every node (kubelet
-and host metrics, container logs) that forwards to it — no agent key, no extra
-agent. The namespace label lets it mount the host paths it reads; without it
-(namespace enforcing `baseline`/`restricted`) it collects kubelet metrics only.
-`clusterName` becomes `k8s_cluster_name`; `leansignal.agentName` sets the
-agent's `leansignal_agent_name` (defaults to the cluster name).
-See [docs/install-kubernetes.md](docs/install-kubernetes.md).
+Besides the agent (with co-located VictoriaMetrics, Loki and Tempo), the chart
+runs a **node collector** on every node (kubelet and host metrics, container
+logs) that forwards to it — no agent key, no extra agent. The namespace label
+lets it mount the host paths it reads, read-only; in a namespace enforcing
+`baseline`/`restricted` it collects kubelet metrics only
+(`nodeCollector.mode`: `auto`, `full` or `kubeletOnly` — set it explicitly for
+GitOps renders, which cannot see the namespace). `clusterName` becomes
+`k8s_cluster_name`; `leansignal.agentName` sets the agent's
+`leansignal_agent_name` (defaults to the cluster name). See
+[docs/install-kubernetes.md](docs/install-kubernetes.md) for platform notes
+(EKS, AKS, GKE, k3s, RKE2, OpenShift), edge releases and troubleshooting.
 
 ### Linux / macOS
 
@@ -159,8 +169,11 @@ helm upgrade leansignal-agent oci://ghcr.io/leansignal/charts/leansignal-agent \
 ```
 
 Bumps the agent image; the co-located store StatefulSets + PVCs are retained.
-Use `--reset-then-reuse-values`, not `--reuse-values`, so a new chart's
-defaults apply (0.10's node collector would otherwise stay off).
+Use `--reset-then-reuse-values` (Helm >= 3.14), not `--reuse-values`, so a new
+chart's defaults apply (0.10's node collector would otherwise stay off). From
+0.9.x, label the namespace first and remove any `hostmetrics`/pod-log
+DaemonSet you ran yourself — see
+[Upgrading from 0.9.x to 0.10](docs/install-kubernetes.md#upgrading-from-09x-to-010).
 
 ### Linux / macOS
 

@@ -11,7 +11,7 @@ centrally.
 | Install | On automatically |
 |---------|------------------|
 | Linux / macOS / Windows host | `hostmetrics` — CPU, memory, disk, filesystem, network, load |
-| Kubernetes | `kubeletstats` (node/pod/container), `hostmetrics` and pod logs on every node (the node collector) + `k8s_cluster` (object states) |
+| Kubernetes | `kubeletstats` (node/pod/container), `hostmetrics` (no filesystem/network — the kubelet covers those) and container logs on every node (the node collector) + `k8s_cluster` (object states) |
 | Everywhere | `otlp` receiver on `:4317` (gRPC) and `:4318` (HTTP) — carries metrics, logs, **and** traces from your apps |
 | Everywhere | `loki` push receiver on `:3500` (HTTP) and `:3600` (gRPC) — accepts logs from promtail / Grafana Alloy-style shippers |
 
@@ -120,9 +120,15 @@ endpoint in section 1.
 The chart's agent runs `k8s_cluster` (`receivers.k8sCluster`), and its node
 collector DaemonSet runs `kubeletstats`, `hostmetrics` and pod-log collection
 on every node (`nodeCollector.*`, see
-[install-kubernetes.md](install-kubernetes.md#node-collector)). To also pull
-**kube-state-metrics** or a **node-exporter DaemonSet**, add a `prometheus` scrape
-job (targeting their in-cluster Services) to the config via a values override.
+[install-kubernetes.md](install-kubernetes.md#node-collector)). Host metrics
+and pod logs need the namespace to allow Pod Security `privileged`; otherwise
+the node collector runs kubelet-only. Everything carries `k8s_cluster_name`
+(`clusterName`); pod logs are Loki streams labelled by namespace, pod,
+container, workload and `service_name` (the workload's name). There is no need
+for promtail/Alloy or your own `hostmetrics`/`filelog` DaemonSet — running one
+as well duplicates the data. To also pull **kube-state-metrics** or a
+**node-exporter DaemonSet**, add a `prometheus` scrape job (targeting their
+in-cluster Services) to an agent config you own (`config.existingConfigMap`).
 Apps in the cluster send OTLP (metrics, logs, and traces) to
 `<release>-leansignal-agent.<namespace>.svc:4318`; log shippers push to
 `<release>-leansignal-agent.<namespace>.svc:3500` (the `loki` receiver, on by default —

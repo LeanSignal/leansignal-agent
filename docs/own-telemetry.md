@@ -52,6 +52,12 @@ The agent's own `service.name` is **`leansignal-agent`**, so
 > Logs still **also** go to stderr/journald (`journalctl -u leansignal-agent`,
 > `kubectl logs`) — adding the OTLP path does not silence the console.
 
+On Kubernetes the chart's **node collectors** do the same (metrics at level
+`normal`, and logs unless `logs.enabled=false`) and forward it to the agent with everything else, so each
+appears as its own instance: `leansignal_mode="edge"`,
+`leansignal_agent_name="<cluster>/<node>"`, `host_name=<node>`. Their pod logs
+are not tailed again from `/var/log/pods`, so nothing arrives twice.
+
 ## Querying it
 
 Against the local VM (default `127.0.0.1:8428`, dev `:8482`), or through the

@@ -70,8 +70,11 @@ helm upgrade leansignal-agent oci://ghcr.io/leansignal/charts/leansignal-agent \
 too, so whatever a new version adds stays missing. Chart **0.10** adds the
 per-node collector (kubelet and host metrics, pod logs): label the namespace
 Pod Security `privileged` before upgrading if you want host metrics and pod
-logs, and remove any pod-log or `hostmetrics` DaemonSet you already run into the
-agent. Details: [Install on Kubernetes → Upgrading](install-kubernetes.md#upgrading).
+logs, set `clusterName`, and remove any pod-log or `hostmetrics` DaemonSet you
+already run into the agent. Edge releases start forwarding their cluster's pod
+logs, and an agent config you own (`config.existingConfigMap` /
+`config.writable`) needs a few edits. Details:
+[Install on Kubernetes → Upgrading from 0.9.x to 0.10](install-kubernetes.md#upgrading-from-09x-to-010).
 
 ---
 
@@ -173,7 +176,9 @@ victoria-metrics --version
 # or, from the running store:
 curl -s http://127.0.0.1:8428/metrics | grep vm_app_version
 ```
-On Kubernetes: `kubectl exec deploy/leansignal-agent -- leansignal-agent --version`.
+On Kubernetes (the label selector, because `deploy/…` can land on the Loki or
+Tempo pod):
+`kubectl -n leansignal exec "$(kubectl -n leansignal get pod -o name -l app.kubernetes.io/instance=leansignal-agent,app.kubernetes.io/component=agent)" -- leansignal-agent --version`.
 
 On Linux, the co-located Loki and Tempo run the versions pinned by the
 `LOKI_VERSION` / `TEMPO_VERSION` files (currently `3.5.12` / `2.7.1`).
