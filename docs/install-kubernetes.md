@@ -236,8 +236,10 @@ agent pod to its OTLP (and Loki push) ports, from `networkPolicy.otlpFrom`
 
 ## Platform notes
 
-Notes marked *not yet verified* come from the platform's documentation, not a
-test install.
+These notes come from each platform's documentation and the chart's rendered
+output; the chart has not yet been test-installed on every platform below.
+Notes marked *not yet verified* are the least certain: they depend on platform
+details the documentation leaves open.
 
 - **EKS (managed or self-managed node groups):** works as is; EKS sets no
   cluster-wide Pod Security default. **Fargate** cannot run DaemonSets: its
@@ -796,7 +798,7 @@ To keep 0.9's behaviour instead, upgrade with `--set nodeCollector.enabled=false
 | `403 Forbidden` for `nodes/stats` | The node collector's RBAC was not created | Keep `nodeCollector.rbac.create=true`, or grant `nodes/stats` to its ServiceAccount |
 | The whole kubelet scrape fails after enabling `kubeletStats.volumes` | The kubelet's `/pods` is forbidden: `nodes/pods` (1.33+) or `nodes/proxy` (older) | `nodeCollector.rbac.kubeletProxy=true` on older clusters, or turn volumes off |
 | Node collectors log export errors to `leansignal-agent-leansignal-agent.leansignal.svc:4317` | The agent is not ready, or a NetworkPolicy of yours blocks the node collectors | Check the agent pod; allow pods labelled `app.kubernetes.io/component: node-collector` in your policies |
-| `Unimplemented … LogsService` in node collector logs | The agent accepts no OTLP logs (`logs.enabled=false` on its side, or a hand-managed config) | `nodeCollector.logs.enabled=false`, or add `otlp` to the agent's `logs/all` pipeline |
+| `Unimplemented … LogsService` in node collector logs, or in an edge release's agent logs | Node collectors: a hand-managed agent config without `otlp` in its `logs/all` pipeline. Edge release: its central runs with `logs.enabled=false` | Add `otlp` to the agent's `logs/all` pipeline (or set `nodeCollector.logs.enabled=false`); on the edge release, set `logs.enabled=false` |
 | `ResourceExhausted … larger than max` | A hand-managed agent config still has gRPC's 4 MiB receive limit | `max_recv_msg_size_mib: 16` on its `otlp` gRPC protocol |
 | A node's values are doubled, or nodes appear twice | Two sources for one node: a hand-managed agent config still running `kubeletstats`, your own `hostmetrics` DaemonSet, or a second release with the node collector | Remove the extra source; one release per cluster runs the node collector |
 | Every pod log line appears twice | Your own `filelog` collector or promtail/Alloy also ships pod logs | Remove it, or `nodeCollector.logs.enabled=false` |
