@@ -67,17 +67,27 @@ jobs:
         run: cd _build && CGO_ENABLED=0 go build -trimpath -o leansignal-agent .
 
   helm:
-    name: Helm lint
+    name: Helm lint + render tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: azure/setup-helm@v5
+      - name: Install kubeconform
+        run: |
+          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.7.0/kubeconform-linux-amd64.tar.gz \
+            | sudo tar -xz -C /usr/local/bin kubeconform
       - name: Lint chart
         run: |
           helm dependency update deploy/helm/leansignal-agent
-          helm lint deploy/helm/leansignal-agent
+          helm lint deploy/helm/leansignal-agent --set leansignal.tenant=t --set leansignal.agentKey.value=k
           helm template lsa deploy/helm/leansignal-agent \
             -f deploy/helm/leansignal-agent/values-example.yaml >/dev/null
+      - name: Render matrix + kubeconform
+        run: |
+          # The --reuse-values simulation renders against the last release's
+          # values.yaml (shallow checkouts carry no tags).
+          git fetch --no-tags --depth=1 origin +refs/tags/v0.9.0:refs/tags/v0.9.0
+          scripts/ci/helm-test.sh
 
   shellcheck:
     name: Shellcheck installers
@@ -88,4 +98,4 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y shellcheck
           # Fail only on errors; benign warnings/info (unused-var, A&&B||C) don't block.
-          shellcheck --severity=error scripts/install/*.sh scripts/release/*.sh
+          shellcheck --severity=error scripts/install/*.sh scripts/release/*.sh scripts/ci/*.sh

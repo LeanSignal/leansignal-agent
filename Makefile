@@ -162,9 +162,13 @@ helm-lint: ## Lint the Helm chart
 helm-template: ## Render the Helm chart with example values
 	helm template lsa deploy/helm/leansignal-agent -f deploy/helm/leansignal-agent/values-example.yaml
 
+.PHONY: helm-test
+helm-test: ## Render the chart across its modes, check the output, kubeconform it
+	scripts/ci/helm-test.sh
+
 .PHONY: shellcheck
 shellcheck: ## Lint install scripts (if shellcheck installed)
-	@command -v shellcheck >/dev/null 2>&1 && shellcheck scripts/install/*.sh scripts/release/*.sh || echo "shellcheck not installed; skipping"
+	@command -v shellcheck >/dev/null 2>&1 && shellcheck scripts/install/*.sh scripts/release/*.sh scripts/ci/*.sh || echo "shellcheck not installed; skipping"
 
 .PHONY: clean
 clean: ## Remove build artifacts

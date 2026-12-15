@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+# Render the Helm chart across its modes and check the output: every
+# {central, edge} x {node collector off, full, kubeletOnly} x {OpenShift off, on}
+# combination plus a few edge cases, a `helm upgrade --reuse-values` simulation
+# from the last release, and kubeconform on everything rendered.
+#
+# Works on a COPY of the chart (dependency build writes charts/ and Chart.lock;
+# some checks swap values.yaml or a helper), so the repo stays untouched.
+#
+# Usage: scripts/ci/helm-test.sh
+# Env:
+#   HELM, KUBECONFORM  binaries (default: from PATH; kubeconform is skipped if absent)
+#   CHART              chart directory (default: deploy/helm/leansignal-agent)
+#   OUT                output directory for the renders (default: a temp dir)
+#   REUSE_FROM         git ref of the release to simulate --reuse-values from
+#                      (default: v0.9.0; skipped if the ref is not available)
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+HELM="${HELM:-helm}"
+KUBECONFORM="${KUBECONFORM:-kubeconform}"
+SRC="${CHART:-$REPO_ROOT/deploy/helm/leansignal-agent}"
+OUT="${OUT:-$(mktemp -d)}"
+REUSE_FROM="${REUSE_FROM:-v0.9.0}"
+REL=lsa; NS=leansignal
+FULL="$REL-leansignal-agent"
+
+mkdir -p "$OUT"
+W="$OUT/chart"
+rm -rf "$W"; cp -r "$SRC" "$W"
+[ -d "$W/charts" ] || "$HELM" dependency build "$W" >/dev/null
+
+FAILED=0
+ok()  { echo "ok    $*"; }
+bad() { echo "FAIL  $*"; FAILED=1; }
+
+# render <name> [helm args...]: the full manifest goes to $OUT/<name>.yaml and
+# each template's documents to $OUT/<name>/<template file>.
+render() {
+  local name=$1; shift
+  if ! "$HELM" template "$REL" "${CHART_DIR:-$W}" -n "$NS" "$@" >"$OUT/$name.yaml" 2>"$OUT/$name.err"; then
+    bad "$name: helm template failed: $(cat "$OUT/$name.err")"; return 1
+  fi
+  rm -rf "${OUT:?}/$name"; mkdir -p "$OUT/$name"
+  awk -v d="$OUT/$name" '/^# Source: /{n=$3; sub(/^[^\/]*\/templates\//,"",n); gsub("/","_",n); f=d"/"n} f{print >> f}' "$OUT/$name.yaml"
+}
+# t <name> <template>: path of one template's rendered documents
+t() { echo "$OUT/$1/$2"; }
+# found <name> <template> <fixed string>: in a non-comment line?
+found() { [ -f "$(t "$1" "$2")" ] && grep -v '^[[:space:]]*#' "$(t "$1" "$2")" | grep -qF -- "$3"; }
+# has/hasnt <name> <template> <fixed string> <what>
+has()   { if found "$1" "$2" "$3"; then ok "$1: $4"; else bad "$1: $4 (no '$3' in $2)"; fi; }
+hasnt() { if found "$1" "$2" "$3"; then bad "$1: $4 ('$3' in $2)"; else ok "$1: $4"; fi; }
+exists()  { if [ -f "$(t "$1" "$2")" ]; then ok "$1: renders $2"; else bad "$1: $2 missing"; fi; }
+missing() { if [ -f "$(t "$1" "$2")" ]; then bad "$1: $2 rendered"; else ok "$1: no $2"; fi; }
+
+CENTRAL=(--set leansignal.tenant=t --set leansignal.agentKey.value=k)
+EDGE=(--set leansignal.centralAgentGrpcUrl=central.example.svc:4317 --set victoria-metrics-single.enabled=false)
+
+# ---- the matrix -----------------------------------------------------------
+for mode in central edge; do
+  for nc in off full kubeletOnly; do
+    for os in off on; do
+      n="$mode-nc_$nc-os_$os"
+      args=()
+      if [ "$mode" = central ]; then args+=("${CENTRAL[@]}"); else args+=("${EDGE[@]}"); fi
+      if [ "$nc" = off ]; then args+=(--set nodeCollector.enabled=false); else args+=(--set "nodeCollector.mode=$nc"); fi
+      [ "$os" = on ] && args+=(--set openshift.enabled=true)
+      render "$n" "${args[@]}" || continue
+
+      # Agent identity and cluster name, own data only.
+      hasnt "$n" configmap.yaml "action: upsert" "identity attributes use insert"
+      has "$n" service.yaml "app.kubernetes.io/component: agent" "Service selects the agent pod only"
+      has "$n" deployment.yaml 'value: "host.name=lsa"' "agent host.name pinned to the cluster name"
+      if [ "$mode" = central ]; then
+        has "$n" configmap.yaml 'resource.attributes["leansignal.mode"] == "central"' "cluster name only on the agent's own data"
+        has "$n" configmap.yaml "resource, transform/cluster_name, batch" "transform/cluster_name in logs/traces pipelines"
+        has "$n" configmap.yaml "allocatable_types_to_report:" "k8s_cluster allocatable"
+        has "$n" configmap.yaml "max_recv_msg_size_mib: 16" "OTLP gRPC accepts 16 MiB"
+      else
+        has "$n" configmap.yaml "key: k8s.cluster.name" "edge stamps its cluster name"
+        hasnt "$n" configmap.yaml "transform/cluster_name" "edge has no own-data filter"
+        has "$n" configmap.yaml "logs/all:" "edge forwards logs"
+        has "$n" configmap.yaml "traces/all:" "edge forwards traces"
+        missing "$n" secret.yaml
+      fi
+
+      if [ "$nc" = off ]; then
+        missing "$n" node-collector-daemonset.yaml
+        has "$n" configmap.yaml "kubeletstats:" "legacy kubeletstats on the agent"
+        has "$n" rbac.yaml "nodes/stats" "agent ClusterRole keeps nodes/stats"
+      else
+        exists "$n" node-collector-daemonset.yaml
+        hasnt "$n" configmap.yaml "kubeletstats:" "no kubeletstats on the agent"
+        hasnt "$n" rbac.yaml "nodes/stats" "agent ClusterRole without nodes/stats"
+        has "$n" node-collector-configmap.yaml "endpoint: \"$FULL.$NS.svc:4317\"" "node collector sends to this release's Service"
+        has "$n" node-collector-configmap.yaml "level: normal" "node self-metrics at level normal"
+        has "$n" node-collector-configmap.yaml "wait_for_metadata: true" "k8sattributes waits for the pod cache"
+        has "$n" node-collector-daemonset.yaml 'value: "lsa/$(K8S_NODE_NAME)"' "node agent name <cluster>/<node>"
+        for s in LEANSIGNAL_AGENT_KEY secretKeyRef "privileged:" hostNetwork hostPID; do
+          hasnt "$n" node-collector-daemonset.yaml "$s" "DaemonSet without $s"
+        done
+        if grep -qE 'path: "?/"?$' "$(t "$n" node-collector-daemonset.yaml)"; then bad "$n: host / mounted"; else ok "$n: host / not mounted"; fi
+        for s in "readOnlyRootFilesystem: true" "allowPrivilegeEscalation: false" "- ALL" "type: RuntimeDefault"; do
+          has "$n" node-collector-daemonset.yaml "$s" "DaemonSet $s"
+        done
+        if [ "$nc" = full ]; then
+          has "$n" node-collector-daemonset.yaml "runAsUser: 0" "full: uid 0 (pod log files are root 0640)"
+          has "$n" node-collector-daemonset.yaml "path: /var/log/pods" "full: pod logs mounted"
+          has "$n" node-collector-daemonset.yaml "path: /proc" "full: host /proc mounted"
+          has "$n" node-collector-configmap.yaml "filelog/pods:" "full: pod logs collected"
+          has "$n" node-collector-configmap.yaml "/var/log/pods/kube-system_*/*/*.log" "full: kube-system excluded"
+          has "$n" node-collector-configmap.yaml "/var/log/pods/${NS}_$FULL-node-*/agent/*.log" "full: own pods excluded"
+          has "$n" node-collector-configmap.yaml "root_path: /hostfs" "full: hostmetrics on /hostfs"
+          hasnt "$n" node-collector-configmap.yaml "filesystem:" "full: no filesystem scraper (no host rootfs)"
+        else
+          hasnt "$n" node-collector-daemonset.yaml "hostPath" "kubeletOnly: no hostPath"
+          has "$n" node-collector-daemonset.yaml "runAsNonRoot: true" "kubeletOnly: non-root"
+          hasnt "$n" node-collector-configmap.yaml "filelog" "kubeletOnly: no pod logs"
+          hasnt "$n" node-collector-configmap.yaml "hostmetrics" "kubeletOnly: no host metrics"
+          hasnt "$n" node-collector-daemonset.yaml "seLinuxOptions" "kubeletOnly: no SELinux override"
+          missing "$n" node-collector-scc.yaml
+          [ "$os" = off ] && has "$n" node-collector-daemonset.yaml "runAsUser: 65532" "kubeletOnly: uid 65532"
+        fi
+      fi
+
+      if [ "$os" = on ]; then
+        hasnt "$n" deployment.yaml "runAsUser" "OpenShift: no fixed uid on the agent"
+        hasnt "$n" node-collector-daemonset.yaml "runAsUser: 65532" "OpenShift: no fixed uid on a kubelet-only collector"
+        [ "$mode" = central ] && hasnt "$n" loki.yaml "runAsUser" "OpenShift: no fixed uid on Loki"
+        [ "$mode" = central ] && hasnt "$n" tempo.yaml "runAsUser" "OpenShift: no fixed uid on Tempo"
+        has "$n" configmap.yaml "distribution: openshift" "OpenShift: k8s_cluster distribution"
+        has "$n" rbac.yaml "clusterresourcequotas" "OpenShift: cluster quota RBAC"
+        if [ "$nc" = full ]; then
+          exists "$n" node-collector-scc.yaml
+          has "$n" node-collector-rbac.yaml "securitycontextconstraints" "OpenShift: SCC use grant"
+          has "$n" node-collector-daemonset.yaml "type: spc_t" "OpenShift: SELinux spc_t"
+        fi
+      else
+        has "$n" deployment.yaml "runAsUser: 65532" "agent keeps uid 65532"
+        missing "$n" node-collector-scc.yaml
+      fi
+    done
+  done
+done
+
+# ---- edge cases -------------------------------------------------------------
+render example -f "$W/values-example.yaml" --set leansignal.agentKey.value=k
+exists example node-collector-daemonset.yaml
+
+render named "${CENTRAL[@]}" --set clusterName=prod-eu1 --set leansignal.agentName=gw1
+has named configmap.yaml '"k8s.cluster.name"], "prod-eu1")' "clusterName stamped"
+has named deployment.yaml 'value: "gw1"' "agentName names the agent"
+has named node-collector-daemonset.yaml 'value: "prod-eu1/$(K8S_NODE_NAME)"' "node agent name from clusterName"
+
+render agentname "${CENTRAL[@]}" --set "leansignal.agentName=My Agent (eu)!"
+has agentname deployment.yaml 'value: "My Agent (eu)!"' "agentName kept verbatim as the agent name"
+has agentname configmap.yaml '"k8s.cluster.name"], "My-Agent-eu")' "cluster name derived from agentName, sanitised"
+
+if "$HELM" template "$REL" "$W" -n "$NS" "${CENTRAL[@]}" --set clusterName=bad/name >/dev/null 2>"$OUT/badname.err"; then
+  bad "invalid clusterName accepted"
+elif grep -q 'clusterName "bad/name"' "$OUT/badname.err"; then ok "invalid clusterName rejected"; else bad "invalid clusterName: $(cat "$OUT/badname.err")"; fi
+if "$HELM" template "$REL" "$W" -n "$NS" "${CENTRAL[@]}" --set nodeCollector.mode=nope >/dev/null 2>"$OUT/badmode.err"; then
+  bad "invalid nodeCollector.mode accepted"
+else ok "invalid nodeCollector.mode rejected"; fi
+
+render options "${CENTRAL[@]}" --set networkPolicy.enabled=true --set nodeCollector.kubeletStats.volumes.enabled=true \
+  --set-json 'nodeCollector.logs.excludeNamespaces=[]' --set nodeCollector.hostMetrics.enabled=false \
+  --set-json 'nodeCollector.tolerations=[]' --set nodeCollector.kubeletStats.insecureSkipVerify=false
+has options networkpolicy.yaml "app.kubernetes.io/component: node-collector" "NetworkPolicy admits the node collectors"
+has options node-collector-rbac.yaml "nodes/pods" "volumes: nodes/pods"
+has options node-collector-configmap.yaml "extra_metadata_labels: [k8s.volume.type]" "volumes: volume metadata"
+has options node-collector-configmap.yaml "insecure_skip_verify: false" "kubelet TLS verification can be enabled"
+hasnt options node-collector-configmap.yaml "kube-system" "excludeNamespaces can be emptied"
+hasnt options node-collector-configmap.yaml "hostmetrics" "hostMetrics can be disabled"
+hasnt options node-collector-daemonset.yaml "path: /proc" "no /proc mount without host metrics"
+hasnt options node-collector-daemonset.yaml "tolerations:" "tolerations can be emptied"
+
+render nologs "${CENTRAL[@]}" --set logs.enabled=false
+hasnt nologs node-collector-configmap.yaml "filelog" "logs.enabled=false: no pod logs"
+hasnt nologs node-collector-daemonset.yaml "runAsUser: 0" "no pod logs: not root"
+
+render longname "${CENTRAL[@]}" --set fullnameOverride=a-very-long-release-name-that-goes-on-and-on-for-sixty-chars
+if grep -qE '/var/log/pods/leansignal_.{58}\*/agent/\*\.log' "$(t longname node-collector-configmap.yaml)"; then
+  ok "longname: self-exclusion uses the 58-char pod-name prefix"; else bad "longname: self-exclusion prefix"; fi
+
+# auto mode on a namespace that enforces restricted: stub the lookup.
+cp -r "$W" "$OUT/chart-restricted"
+sed -i 's|{{- \$ns := lookup "v1" "Namespace" "" .Release.Namespace -}}|{{- $ns := dict "metadata" (dict "labels" (dict "pod-security.kubernetes.io/enforce" "restricted")) -}}|' \
+  "$OUT/chart-restricted/templates/_helpers.tpl"
+CHART_DIR="$OUT/chart-restricted" render auto-restricted "${CENTRAL[@]}"
+hasnt auto-restricted node-collector-daemonset.yaml "hostPath" "auto on a restricted namespace: kubelet-only"
+has auto-restricted node-collector-daemonset.yaml "runAsUser: 65532" "auto on a restricted namespace: non-root"
+CHART_DIR="$OUT/chart-restricted" render auto-restricted-full "${CENTRAL[@]}" --set nodeCollector.mode=full
+has auto-restricted-full node-collector-daemonset.yaml "path: /var/log/pods" "explicit mode full is not overridden"
+
+# The helper's built-in nodeCollector defaults must equal values.yaml: render
+# with the block removed from values.yaml (as after --reuse-values) and compare.
+cp -r "$W" "$OUT/chart-nodefaults"
+awk '/^nodeCollector:/{skip=1; next} skip && /^[^ #]/{skip=0} !skip' "$W/values.yaml" >"$OUT/chart-nodefaults/values.yaml"
+CHART_DIR="$OUT/chart-nodefaults" render nodefaults "${CENTRAL[@]}" --set nodeCollector.enabled=true
+render default-full "${CENTRAL[@]}" --set nodeCollector.enabled=true
+if diff -u "$OUT/default-full.yaml" "$OUT/nodefaults.yaml" >"$OUT/nodefaults.diff"; then
+  ok "built-in nodeCollector defaults match values.yaml"
+else bad "built-in nodeCollector defaults differ from values.yaml (see $OUT/nodefaults.diff)"; fi
+
+# helm upgrade --reuse-values from the last release reuses THAT chart's values.yaml.
+if OLD_VALUES="$(git -C "$REPO_ROOT" show "$REUSE_FROM:deploy/helm/leansignal-agent/values.yaml" 2>/dev/null)"; then
+  cp -r "$W" "$OUT/chart-reuse"
+  printf '%s\n' "$OLD_VALUES" >"$OUT/chart-reuse/values.yaml"
+  CHART_DIR="$OUT/chart-reuse" render reuse "${CENTRAL[@]}"
+  missing reuse node-collector-daemonset.yaml
+  has reuse configmap.yaml "kubeletstats:" "reuse: legacy kubeletstats kept"
+  has reuse configmap.yaml "transform/cluster_name" "reuse: cluster name still stamped"
+  CHART_DIR="$OUT/chart-reuse" render reuse-nc "${CENTRAL[@]}" --set nodeCollector.enabled=true
+  exists reuse-nc node-collector-daemonset.yaml
+  has reuse-nc node-collector-daemonset.yaml "path: /var/log/pods" "reuse + nodeCollector.enabled: defaults filled in"
+  hasnt reuse-nc configmap.yaml "kubeletstats:" "reuse + nodeCollector.enabled: no agent kubeletstats"
+  CHART_DIR="$OUT/chart-reuse" render reuse-edge "${EDGE[@]}" --set nodeCollector.enabled=true --set nodeCollector.mode=kubeletOnly
+  exists reuse-edge node-collector-daemonset.yaml
+else
+  echo "skip  --reuse-values simulation: $REUSE_FROM not available (git fetch --tags)"
+fi
+
+# ---- schema validation ------------------------------------------------------
+if command -v "$KUBECONFORM" >/dev/null 2>&1; then
+  if "$KUBECONFORM" -strict -ignore-missing-schemas -summary "$OUT"/*.yaml; then ok "kubeconform"; else bad "kubeconform"; fi
+else
+  echo "skip  kubeconform not installed"
+fi
+
+echo "renders in $OUT"
+[ "$FAILED" -eq 0 ] || { echo "helm-test: FAILED"; exit 1; }
+echo "helm-test: all checks passed"
