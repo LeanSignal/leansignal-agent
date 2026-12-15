@@ -14,6 +14,11 @@
 
   The binary is rolled back automatically if the service does not come back healthy.
 
+  Every run also sets the agent service to restart when it exits unexpectedly
+  (sc.exe failure actions). The agent exits after applying a config saved in
+  the LeanSignal app and relies on that restart; installs made by an older
+  install.ps1 lack it, and the agent then stays stopped.
+
   Remote config write is now off unless the config sets it. The script says
   when this agent's config relied on the old default (editing from the
   LeanSignal app then stops after the upgrade); -AllowRemoteConfig sets
@@ -103,9 +108,44 @@ function Set-RemoteConfigWrite([string]$path, [string]$value) {
   return $true
 }
 
+# --- service recovery (keep identical in install.ps1 and upgrade.ps1) --------
+# The agent exits on purpose (status 75) after applying a config saved in the
+# LeanSignal app, and relies on its service manager to start it again, as
+# systemd's Restart=on-failure and launchd's KeepAlive do. The SCM restarts a
+# service only when it has failure actions, which sc.exe create does not set,
+# so without this the agent stayed stopped after every edit from the app (and
+# after any crash). Restart after 5s, 5s, then 30s for every later failure;
+# the count resets after a day without one. The agent's exit ends the process
+# while it still reports Running, which the SCM treats as a crash. failureflag
+# 1 also covers a service that stops itself with a non-zero exit code, as the
+# collector does when it fails to start. Idempotent: it overwrites the settings.
+function Set-SvcRecovery([string]$name) {
+  sc.exe failure $name reset= 86400 actions= restart/5000/restart/5000/restart/30000 | Out-Null
+  $rc = $LASTEXITCODE
+  if ($rc -eq 0) { sc.exe failureflag $name 1 | Out-Null; $rc = $LASTEXITCODE }
+  if ($rc -ne 0) {
+    Warn "could not set restart-on-failure for $name (sc.exe exit $rc); it stays stopped after a crash or a config change from the LeanSignal app"
+    return $false
+  }
+  return $true
+}
+
 # Start a service without letting a failure become terminating — rollback paths
 # must always attempt every service start (the agent depends on the VM service).
 function Start-Svc($name) { try { Start-Service $name } catch { Warn "failed to start ${name}: $_" } }
+
+# Stop the agent service and put $src in place of its binary. Stopping once is
+# not enough after a failed upgrade: with service recovery set, the SCM keeps
+# restarting an agent that fails (after 5s, 5s, then every 30s), and a running
+# binary cannot be overwritten. So retry the stop and the copy a few times.
+function Set-AgentBinary($src) {
+  for ($i = 0; $i -lt 4; $i++) {
+    try { Stop-Service LeanSignalAgent -Force; Copy-Item $src $agentExe -Force; return }
+    catch { Start-Sleep -Seconds 2 }
+  }
+  Stop-Service LeanSignalAgent -Force
+  Copy-Item $src $agentExe -Force
+}
 
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltinRole]::Administrator)) {
@@ -120,6 +160,12 @@ $agentExe   = Join-Path $installDir "leansignal-agent.exe"
 $vmExe      = Join-Path $installDir "victoria-metrics.exe"
 
 if (-not (Test-Path $agentExe)) { Die "no existing agent at $agentExe — use install.ps1 for a fresh install" }
+
+# Installs made before the installer set service recovery leave the agent
+# stopped after a config change from the LeanSignal app. Set it on every run,
+# before the "already at this version" exit below, since the fix is in this
+# script and not in the binary.
+if (Set-SvcRecovery "LeanSignalAgent") { Info "service recovery: LeanSignalAgent restarts when it exits unexpectedly" }
 
 # Remote config write: report, never change it silently.
 $agentCfg = Join-Path $dataDir "config.yaml"
@@ -205,8 +251,7 @@ Info "backing up current agent -> $backup"
 Copy-Item $agentExe $backup -Force
 
 Info "stopping the agent service (VictoriaMetrics keeps running)"
-Stop-Service LeanSignalAgent -Force
-Copy-Item $newBin $agentExe -Force
+Set-AgentBinary $newBin
 $cfgChanged = $false
 if ($AllowRemoteConfig) {
   Copy-Item $agentCfg (Join-Path $tmp "config.yaml.orig") -Force
@@ -221,8 +266,7 @@ if (Wait-Healthy "http://127.0.0.1:13133/" "agent") {
   Remove-Item $backup -Force -ErrorAction SilentlyContinue
 } else {
   Warn "agent did not become healthy — rolling back to the previous binary"
-  Stop-Service LeanSignalAgent -Force
-  Copy-Item $backup $agentExe -Force
+  Set-AgentBinary $backup
   if ($cfgChanged) { Copy-Item (Join-Path $tmp "config.yaml.orig") $agentCfg -Force; Warn "restored the previous $agentCfg" }
   Start-Svc LeanSignalAgent
   Die "agent upgrade failed and was rolled back (VictoriaMetrics data untouched)"

@@ -129,6 +129,25 @@ Restart-Service LeanSignalVictoriaMetrics -Force
 
 Local store: `http://127.0.0.1:8428` · agent health: `http://127.0.0.1:13133`.
 
+### Automatic restart
+
+The installer sets the agent service to **restart when it exits unexpectedly**:
+after 5 seconds, again after 5, then after 30 for every later failure, with the
+count reset after a day without one. The agent relies on this. After applying a
+config saved in the LeanSignal app it exits with status **75** to start again
+with the new file, and the Service Control Manager counts that exit as a
+failure. A collector that fails to start, for example on a config it cannot
+load, is retried the same way rather than left stopped.
+
+Installs made by an older `install.ps1` lack this, so the agent stays stopped
+after a config change from the app until it is started by hand. Run
+`upgrade.ps1` (or re-run `install.ps1`) once to set it. To check:
+
+```powershell
+sc.exe qfailure LeanSignalAgent       # RESET_PERIOD 86400, three RESTART actions
+sc.exe qfailureflag LeanSignalAgent   # FAILURE_ACTIONS_ON_NONCRASH_FAILURES: TRUE
+```
+
 ### Viewing the agent's logs
 
 Unlike Linux (journald) and macOS (log files), the Windows services are created

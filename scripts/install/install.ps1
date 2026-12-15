@@ -102,6 +102,28 @@ function Set-RemoteConfigWrite([string]$path, [string]$value) {
   return $true
 }
 
+# --- service recovery (keep identical in install.ps1 and upgrade.ps1) --------
+# The agent exits on purpose (status 75) after applying a config saved in the
+# LeanSignal app, and relies on its service manager to start it again, as
+# systemd's Restart=on-failure and launchd's KeepAlive do. The SCM restarts a
+# service only when it has failure actions, which sc.exe create does not set,
+# so without this the agent stayed stopped after every edit from the app (and
+# after any crash). Restart after 5s, 5s, then 30s for every later failure;
+# the count resets after a day without one. The agent's exit ends the process
+# while it still reports Running, which the SCM treats as a crash. failureflag
+# 1 also covers a service that stops itself with a non-zero exit code, as the
+# collector does when it fails to start. Idempotent: it overwrites the settings.
+function Set-SvcRecovery([string]$name) {
+  sc.exe failure $name reset= 86400 actions= restart/5000/restart/5000/restart/30000 | Out-Null
+  $rc = $LASTEXITCODE
+  if ($rc -eq 0) { sc.exe failureflag $name 1 | Out-Null; $rc = $LASTEXITCODE }
+  if ($rc -ne 0) {
+    Warn "could not set restart-on-failure for $name (sc.exe exit $rc); it stays stopped after a crash or a config change from the LeanSignal app"
+    return $false
+  }
+  return $true
+}
+
 # Require admin (needed to create services and write to Program Files).
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltinRole]::Administrator)) {
@@ -245,6 +267,9 @@ if ($installVM) {
 } else {
   sc.exe create LeanSignalAgent binPath= $agentBin start= auto DisplayName= "LeanSignal Agent" | Out-Null
 }
+# Set after create rather than as part of it so that a re-run over an existing
+# install (where create fails and changes nothing) sets it too.
+$null = Set-SvcRecovery "LeanSignalAgent"
 
 # Per-service environment via registry (REG_MULTI_SZ Environment value)
 $svcKey = "HKLM:\SYSTEM\CurrentControlSet\Services\LeanSignalAgent"

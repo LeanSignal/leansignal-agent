@@ -75,6 +75,21 @@ All notable changes to this project are documented here. The format is based on
   The host config now sets `diagnostics_dir` to the agent's data directory
   (`/var/lib/leansignal-agent/diagnostics` on Linux).
 
+### Fixed
+- **Windows: the agent comes back after a config change from the LeanSignal
+  app.** Applying a saved config makes the agent exit (status 75) so its
+  service manager restarts it with the new file. systemd and launchd do, but
+  `install.ps1` never gave the `LeanSignalAgent` service recovery actions, so
+  the Service Control Manager left it stopped until someone started it by
+  hand; a crash did the same. The installer now sets them (`sc.exe failure`:
+  restart after 5s, 5s, then 30s, the count resetting after a day without a
+  failure) plus `sc.exe failureflag 1`, so a collector that fails to start is
+  retried too, as `Restart=on-failure` does on Linux. `upgrade.ps1` sets them
+  on every run, including when the agent is already at the target version,
+  and its binary swap and rollback now retry when the SCM has restarted a
+  failing agent in the meantime. Existing Windows installs need one
+  `upgrade.ps1` (or `install.ps1`) run to pick this up.
+
 ## [0.9.0] - 2026-09-10
 ### Changed
 - **A host install now runs a single configuration file.** The installer used to

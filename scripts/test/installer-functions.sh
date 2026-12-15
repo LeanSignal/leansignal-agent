@@ -5,7 +5,9 @@
 # helpers that read and set `remote_config_write` are duplicated in both. This
 # checks the two copies are identical, runs them against the shipped configs
 # and a few hand-written layouts, checks the rendered host config, and checks
-# the systemd units agree with what the scripts expect of them.
+# the systemd units and the launchd plist agree with what the scripts and the
+# agent expect of them. With pwsh on the PATH it also runs
+# installer-functions.ps1, the same kind of tests for the Windows installers.
 #
 #   bash scripts/test/installer-functions.sh
 set -euo pipefail
@@ -134,6 +136,28 @@ for unit in leansignal-agent leansignal-victoria-metrics leansignal-loki leansig
   check "$unit: writes only under the data dir" \
     "$(grep '^ReadWritePaths=' "$f" | grep -vc '^ReadWritePaths=/var/lib/leansignal-agent' || true)" "0"
 done
+
+# --- the agent comes back after exiting 75 ----------------------------------
+# It exits 75 after applying a config saved in the LeanSignal app and relies on
+# its service manager to start it again. (Windows: installer-functions.ps1.)
+f="$INSTALL/service-templates/leansignal-agent.service"
+check "agent unit: restarts on a non-zero exit" "$(grep -c '^Restart=on-failure$' "$f")" "1"
+check "agent unit: 75 not a success or no-restart status" \
+  "$(grep -E '^(SuccessExitStatus|RestartPreventExitStatus)=' "$f" | grep -cw 75 || true)" "0"
+f="$INSTALL/service-templates/com.leansignal.agent.plist"
+check "agent plist: KeepAlive" "$(grep -A1 '<key>KeepAlive</key>' "$f" | tail -1 | tr -d ' ')" "<true/>"
+
+# --- Windows installers (needs PowerShell 7) ---------------------------------
+if command -v pwsh >/dev/null 2>&1; then
+  if pwsh -NoProfile -NonInteractive -File "$ROOT/scripts/test/installer-functions.ps1"; then
+    pass=$((pass + 1))
+  else
+    echo "FAIL: scripts/test/installer-functions.ps1"
+    fail=$((fail + 1))
+  fi
+else
+  echo "pwsh not found; skipping scripts/test/installer-functions.ps1"
+fi
 
 printf '%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

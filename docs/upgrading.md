@@ -57,6 +57,11 @@ iwr https://raw.githubusercontent.com/LeanSignal/leansignal-agent/main/scripts/i
 .\upgrade.ps1                 # latest
 .\upgrade.ps1 -Version v0.2.0 # specific version
 ```
+Every run of `upgrade.ps1`, even one that finds the agent already up to date,
+also sets the agent service to restart when it exits unexpectedly. Installs
+made by an older `install.ps1` lack that, and their agent stays stopped after a
+config change from the LeanSignal app. See
+[Automatic restart](install-windows.md#automatic-restart).
 
 ### Remote config write and the service user
 

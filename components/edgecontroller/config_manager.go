@@ -83,6 +83,12 @@ const (
 	// unit's `Restart=on-failure` restarts it, and deliberately not 1 so an
 	// intentional config restart is distinguishable from a genuine crash in
 	// `systemctl status` / `kubectl describe`.
+	//
+	// On Windows the process ends while the service still reports Running, so
+	// the Service Control Manager counts it as a crash whatever the code, and
+	// restarts it only through the recovery actions install.ps1 and
+	// upgrade.ps1 set on the service (sc.exe failure). launchd's KeepAlive
+	// restarts on any exit.
 	exitCodeConfigApplied = 75
 
 	// backupSuffix is appended to a config file's path to store the contents it
