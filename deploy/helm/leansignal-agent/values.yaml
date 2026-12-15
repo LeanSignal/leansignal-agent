@@ -259,6 +259,9 @@ localTempo:
 receivers:
   otlp:
     enabled: true
+    # Largest OTLP/gRPC message the receiver accepts, in MiB (gRPC's default is
+    # 4). Edge agents forwarding batched logs/metrics need the headroom.
+    maxRecvMsgSizeMiB: 16
   k8sCluster:
     enabled: true
   kubeletStats:

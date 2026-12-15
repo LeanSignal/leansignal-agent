@@ -50,6 +50,18 @@ All notable changes to this project are documented here. The format is based on
   edge** starts shipping its logs and spans to the central: if the central runs
   with `logs.enabled=false` (or `traces.enabled=false`), set the same on the
   edge release, or the central refuses every batch.
+- **Batches forwarded by an edge agent are no longer dropped for exceeding
+  4 MiB.** The central agent's OTLP/gRPC receiver ran gRPC's default 4 MiB
+  message limit, while an edge's `otlp/central` exporter sent whatever its
+  `batch` processor produced — a burst of log lines easily makes a 5-10 MB
+  request. The central answered `ResourceExhausted: received message larger
+  than max`, which is not retryable, so the whole batch was lost. The central
+  now accepts 16 MiB (Helm: `receivers.otlp.maxRecvMsgSizeMiB`, default 16;
+  host and docker-compose central configs likewise), and edge exporters (Helm
+  edge mode and the host edge config) use byte-sized queue batching capped at
+  ~3 MB per request — under the old 4 MiB default, so an upgraded edge also
+  works against a central that has not been upgraded. Hand-managed configs:
+  add `max_recv_msg_size_mib: 16` to the central's `otlp` gRPC protocol.
 
 ## [0.9.0] - 2026-09-10
 ### Changed

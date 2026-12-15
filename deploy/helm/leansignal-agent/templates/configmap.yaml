@@ -50,6 +50,11 @@ data:
         protocols:
           grpc:
             endpoint: 0.0.0.0:4317
+            # gRPC's default 4 MiB cap rejects - permanently, no retry - any
+            # larger batch an edge agent forwards (logs with big bodies easily
+            # exceed it). Edges also cap their own batches below 4 MiB
+            # (otlp/central), so either side alone is enough.
+            max_recv_msg_size_mib: {{ .Values.receivers.otlp.maxRecvMsgSizeMiB | default 16 }}
           http:
             endpoint: 0.0.0.0:4318
     {{- end }}
@@ -294,6 +299,22 @@ data:
           insecure: true
         retry_on_failure:
           enabled: true
+        # Cap each request at ~3 MB of proto bytes, under gRPC's default 4 MiB
+        # receive limit: a central that still runs that default (older chart,
+        # host install, hand-made config) rejects bigger messages outright, and
+        # retrying cannot fix it. Bytes batching merges small requests and
+        # splits big ones to fit.
+        sending_queue:
+          enabled: true
+          sizer: bytes
+          queue_size: 32000000
+          batch:
+            # explicit sizer: on v0.141 the batch does NOT reliably inherit the
+            # queue's sizer (collector bug #14500, fixed in v0.145) - without
+            # this max_size would silently mean 3M ITEMS, i.e. no byte cap.
+            sizer: bytes
+            flush_timeout: 1s
+            max_size: 3000000
     {{- end }}
 
     {{- if eq $mode "central" }}
