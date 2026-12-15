@@ -40,6 +40,17 @@ All notable changes to this project are documented here. The format is based on
   look up the namespace and get `full`: set the mode explicitly there.** A
   Pod Security default set cluster-wide (RKE2 CIS profile, k3s hardened) is not
   visible to the chart either.
+- **Node collector settings** (`nodeCollector.*`, see `values.yaml`):
+  `kubeletStats.endpoint` (IPv6 single-stack: `https://[${env:K8S_NODE_IP}]:10250`),
+  `kubeletStats.insecureSkipVerify` (default `true`: kubelet serving
+  certificates are self-signed on kubeadm, kind and minikube) and `caFile`,
+  `kubeletStats.volumes.enabled` (PVC fill metrics; `nodes/pods` RBAC, or
+  `rbac.kubeletProxy` before Kubernetes 1.33), `logs.excludeNamespaces`,
+  `logs.maxLogSize`, `logs.checkpoints`, `logs.dockerContainers` (cri-dockerd
+  nodes), `seLinuxType` (`spc_t` on SELinux-enforcing nodes), `resources`,
+  `gomemlimit`, `exporter.queueSizeBytes`, `existingConfigMap`, and the usual
+  scheduling knobs (default: every taint tolerated, Linux nodes, EKS Fargate
+  and AKS virtual nodes excluded).
 - **Helm chart: `openshift.enabled`.** A SecurityContextConstraints for the node
   collector in mode `full` (hostPath, any uid, SELinux `spc_t`; not privileged,
   no host namespaces or capabilities), no fixed uid/gid/fsGroup on the agent,
@@ -78,21 +89,10 @@ All notable changes to this project are documented here. The format is based on
   ClusterRole drops `nodes/stats` then. `receivers.kubeletStats` only applies
   with `nodeCollector.enabled=false`.
 - **Upgrading the chart: use `--reset-then-reuse-values`** (Helm >= 3.14) or
-  `-f values.yaml`. Plain `--reuse-values` reuses the old chart's defaults,
-  which have no `nodeCollector` block: the node collector stays off and the
-  agent keeps the single-node `kubeletstats` (`--set nodeCollector.enabled=true`
-  then fills in the defaults). **Every pod log of the cluster now goes through
-  the agent** into the local Loki (and, when demanded, to LeanSignal): if you
-  already ship pod logs to it (promtail/alloy on the Loki push port, your own
-  `filelog` or `hostmetrics` DaemonSet), remove that or set
-  `nodeCollector.logs.enabled=false` / `nodeCollector.hostMetrics.enabled=false`,
-  or everything arrives twice. **Edge releases** start forwarding their
-  cluster's pod logs to the central agent: mind the egress, and set
-  `nodeCollector.logs.enabled=false` if the central runs with
-  `logs.enabled=false`. Agents whose config is not chart-managed
-  (`config.existingConfigMap` / `config.writable`) must accept OTLP metrics and
-  logs and drop their own `kubeletstats` — the install notes list what to
-  change.
+  `-f values.yaml` — see the upgrade notes below.
+- `values-example.yaml` is rewritten for this version: tenant, an existing key
+  Secret, `clusterName` and the node collector, instead of the pinned
+  `leansignal.endpoint` / `dataplane.endpoint` hosts.
 - **Helm chart: `k8s_cluster` no longer stamps `container.id`.** It changes on
   every container restart, so `k8s_container_restarts` and the other container
   series split into one series per container instance; namespace, pod and
@@ -169,6 +169,54 @@ All notable changes to this project are documented here. The format is based on
   ~3 MB per request — under the old 4 MiB default, so an upgraded edge also
   works against a central that has not been upgraded. Hand-managed configs:
   add `max_recv_msg_size_mib: 16` to the central's `otlp` gRPC protocol.
+
+### Upgrade notes (Helm chart 0.9.x → 0.10)
+- **Command:** `helm upgrade … --reset-then-reuse-values` (Helm >= 3.14) or
+  `-f values.yaml`. Plain `--reuse-values` reuses the old chart's defaults,
+  which have no `nodeCollector` block: the node collector stays off and the
+  agent keeps the single-node `kubeletstats` (`--set nodeCollector.enabled=true`
+  then fills in the defaults). To keep 0.9's behaviour on purpose:
+  `--set nodeCollector.enabled=false`.
+- **Pod Security:** for host metrics and pod logs, label the namespace
+  `pod-security.kubernetes.io/enforce=privileged` before upgrading; a namespace
+  enforcing `baseline`/`restricted` gets the node collector kubelet-only (the
+  install notes say so). GitOps (Argo CD, Flux): set `nodeCollector.mode`
+  explicitly.
+- **Set `clusterName`** in the same upgrade (else `leansignal.agentName`, then
+  the release name).
+- **Remove what you ran yourself for the same data.** A `hostmetrics` or
+  `filelog` DaemonSet deployed per the Host Metrics or Logs docs, or
+  promtail/Alloy shipping pod logs to the agent's Loki push port, now
+  duplicates the node collector — every node's metrics and every pod log line
+  would arrive twice. Remove it, or set `nodeCollector.hostMetrics.enabled=false`
+  / `nodeCollector.logs.enabled=false`. **Every pod log of the cluster** (except
+  `kube-system`) now goes through the agent into the local Loki, and to
+  LeanSignal when demanded: size the agent and `localLoki` accordingly.
+- **Identity changes once** (see Changed): `host_name` and, without
+  `leansignal.agentName`, `leansignal_agent_name` of the agent; `container_id`
+  gone from `k8s_cluster` series; `k8s_cluster_name` everywhere. Adjust alerts
+  and saved queries that filter on the old values.
+- **Edge releases** can be upgraded before or after their central (they now cap
+  batches at ~3 MB, under the old 4 MiB limit). After the upgrade they run node
+  collectors too (label their namespace, give each cluster its own
+  `clusterName`), so **every pod log line of that cluster crosses to the
+  central** — trim with `nodeCollector.logs.excludeNamespaces` or set
+  `nodeCollector.logs.enabled=false`. They also forward their logs and traces
+  now: if the central runs with `logs.enabled=false` / `traces.enabled=false`,
+  set the same on the edge, or the central refuses every batch. An edge release
+  in the central's own cluster must set `nodeCollector.enabled=false` (one
+  release per cluster runs the node collector). Data from edges still on 0.9
+  carries no cluster name; the central does not stamp its own on it.
+- **`config.existingConfigMap` / `config.writable`:** the agent's config does not
+  follow the chart (a writable config was seeded once; delete `config.yaml`
+  from its volume and restart to re-seed it). Edit it to: accept OTLP metrics
+  **and** logs (`otlp` in `metrics/all` and `logs/all`, else set
+  `nodeCollector.logs.enabled=false`); set `max_recv_msg_size_mib: 16` on the
+  `otlp` gRPC protocol; remove `kubeletstats` (the agent's node would be counted
+  twice); give `k8s_cluster` `allocatable_types_to_report`,
+  `node_conditions_to_report` and `resource_attributes.container.id.enabled:
+  false`; and stamp `k8s.cluster.name` on the agent's own data. The install
+  notes list the same.
 
 ## [0.9.0] - 2026-09-10
 ### Changed
