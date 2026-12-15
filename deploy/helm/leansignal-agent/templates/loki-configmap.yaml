@@ -1,0 +1,76 @@
+{{- $mode := include "leansignal-agent.mode" . }}
+{{- $logs := and .Values.logs.enabled (eq $mode "central") }}
+{{- if and $logs .Values.localLoki.deploy (not .Values.localLoki.writeEndpoint) }}
+{{- $name := printf "%s-loki" (include "leansignal-agent.fullname" .) }}
+# Config of the co-located local Loki (loki.yaml). Its own file so the
+# Deployment's checksum/config can hash the rendered ConfigMap: the pod then
+# restarts when an upgrade changes this config, not only when values do.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "leansignal-agent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: loki
+data:
+  loki.yaml: |
+    auth_enabled: false
+
+    server:
+      http_listen_address: 0.0.0.0
+      http_listen_port: 3100
+      grpc_listen_address: 0.0.0.0
+      grpc_listen_port: 9096
+      # dskit default (4 MiB) bounces bigger pushes on the internal
+      # distributor->ingester hop; agent caps batches at 2 MB, keep 8x headroom.
+      grpc_server_max_recv_msg_size: 16777216
+      grpc_server_max_send_msg_size: 16777216
+
+    common:
+      instance_addr: 127.0.0.1
+      path_prefix: /var/lib/loki
+      storage:
+        filesystem:
+          chunks_directory: /var/lib/loki/chunks
+          rules_directory: /var/lib/loki/rules
+      replication_factor: 1
+      ring:
+        kvstore:
+          store: inmemory
+
+    schema_config:
+      configs:
+        - from: "2026-01-01"
+          store: tsdb
+          object_store: filesystem
+          schema: v13
+          index:
+            prefix: index_
+            period: 24h
+
+    # The "1h window", enforced in two layers:
+    #   - max_query_lookback makes the LOGICAL window exact: queries cannot see
+    #     past it, and ingest rejects backfill beyond it.
+    #   - retention_period (~2x the window) merely bounds disk usage; Loki
+    #     deletion is compactor-driven and chunk-granular.
+    limits_config:
+      # full-fidelity local mirror: size for the firehose (defaults 4 MB/s
+      # tenant / 3 MB/s stream throttle a busy host).
+      ingestion_rate_mb: 32
+      ingestion_burst_size_mb: 64
+      per_stream_rate_limit: 16MB
+      per_stream_rate_limit_burst: 32MB
+      max_query_lookback: 1h
+      reject_old_samples: true
+      reject_old_samples_max_age: 1h
+      retention_period: 2h
+
+    compactor:
+      working_directory: /var/lib/loki/compactor
+      retention_enabled: true
+      delete_request_store: filesystem
+      retention_delete_delay: 10m
+
+    analytics:
+      reporting_enabled: false
+{{- end }}
