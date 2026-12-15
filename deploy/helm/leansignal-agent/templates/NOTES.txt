@@ -11,8 +11,20 @@ Region:         {{ .Values.leansignal.domain }} (pinned; control-center lookup s
 {{- else }}
 Region:         resolved from control-center at startup (GET /resolve_tenant)
 {{- end }}
+{{- if or .Values.leansignal.endpoint .Values.dataplane.endpoint .Values.logs.tenantEndpoint .Values.traces.tenantEndpoint }}
+Backend hosts:  pinned where set, else derived from the slug and region
+  control:      {{ .Values.leansignal.endpoint | default "<tenant>-grpc.<region>:443" }}
+  metrics:      {{ .Values.dataplane.endpoint | default "https://<tenant>-metrics-ingest.<region>" }}
+{{- if .Values.logs.enabled }}
+  logs:         {{ .Values.logs.tenantEndpoint | default "https://<tenant>-logs-ingest.<region>" }}
+{{- end }}
+{{- if .Values.traces.enabled }}
+  traces:       {{ .Values.traces.tenantEndpoint | default "https://<tenant>-traces-ingest.<region>" }}
+{{- end }}
+{{- else }}
 Backend hosts:  derived from the slug via ${leansignal:...} — <tenant>-grpc /
                 <tenant>-{metrics,logs,traces}-ingest.<region>
+{{- end }}
 Local VM:       {{ include "leansignal-agent.localVMEndpoint" . }}
 {{- end }}
 
