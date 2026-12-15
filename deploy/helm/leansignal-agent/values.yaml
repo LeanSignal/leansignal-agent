@@ -419,7 +419,10 @@ nodeCollector:
     # Namespaces whose pod logs are skipped. This chart's own collector
     # containers are always skipped: their logs arrive as self-telemetry.
     excludeNamespaces: [kube-system]
-    # Longer log lines are truncated (after partial lines are recombined).
+    # Cap, in bytes, on recombining a line the runtime split into 16 KiB
+    # partial lines: once exceeded, what is merged so far is sent as one
+    # entry (it can overshoot by one partial) and the rest continues as
+    # further entries. Nothing is dropped: a 150 KB line arrives as two.
     maxLogSize: 102400
     checkpoints:
       # Keep read offsets on the node (<hostPath>/<namespace>_<release>), so a
