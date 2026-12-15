@@ -95,7 +95,7 @@ cost under control while the local stores keep full fidelity.
   - Linux: `journalctl -u leansignal-agent -f`
   - macOS: `tail -f /usr/local/var/log/leansignal-agent/agent.log`
   - Windows: Event Log / service status (`Get-Service LeanSignalAgent`)
-  - Kubernetes: `kubectl logs deploy/leansignal-agent -f`
+  - Kubernetes: `kubectl logs -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=agent -f`
 - A connected agent logs periodic pings and index sync counts.
 
 ## Troubleshooting

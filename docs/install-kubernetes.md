@@ -254,7 +254,7 @@ else to configure. Verify:
 
 ```bash
 kubectl -n leansignal rollout status deploy/leansignal-agent-leansignal-agent
-kubectl -n leansignal logs deploy/leansignal-agent-leansignal-agent -f     # connection + index sync counts
+kubectl -n leansignal logs -l app.kubernetes.io/instance=leansignal-agent,app.kubernetes.io/component=agent -f   # connection + index sync counts
 
 # query the local store via a port-forward
 kubectl -n leansignal port-forward svc/leansignal-agent-victoria-metrics-single-server 8428:8428 &
@@ -275,12 +275,14 @@ Names below assume the documented release name `leansignal-agent` — see
 # STATUS — everything the chart owns
 kubectl -n leansignal get pods,deploy,sts,svc,cm
 
-# LIVE LOGS (per component)
-kubectl -n leansignal logs deploy/leansignal-agent-leansignal-agent -f        # collector
+# LIVE LOGS (per component). The collector is selected by label: its
+# Deployment's selector also matches the Loki/Tempo pods, so `logs deploy/…`
+# can land on one of those instead.
+kubectl -n leansignal logs -l app.kubernetes.io/instance=leansignal-agent,app.kubernetes.io/component=agent -f   # collector
 kubectl -n leansignal logs deploy/leansignal-agent-leansignal-agent-loki -f   # local log store
 kubectl -n leansignal logs deploy/leansignal-agent-leansignal-agent-tempo -f  # local trace store
 kubectl -n leansignal logs sts/leansignal-agent-victoria-metrics-single-server -f
-kubectl -n leansignal logs deploy/leansignal-agent-leansignal-agent -f --previous   # after a crash
+kubectl -n leansignal logs -l app.kubernetes.io/instance=leansignal-agent,app.kubernetes.io/component=agent --previous   # after a crash
 
 # RESTART (rolling; PVCs and store data are retained)
 kubectl -n leansignal rollout restart deploy/leansignal-agent-leansignal-agent
@@ -293,7 +295,8 @@ kubectl -n leansignal rollout restart sts/leansignal-agent-victoria-metrics-sing
 kubectl -n leansignal port-forward svc/leansignal-agent-victoria-metrics-single-server 8428:8428
 kubectl -n leansignal port-forward svc/leansignal-agent-leansignal-agent-loki 3100:3100
 kubectl -n leansignal port-forward svc/leansignal-agent-leansignal-agent-tempo 3200:3200
-kubectl -n leansignal port-forward deploy/leansignal-agent-leansignal-agent 13133:13133   # agent health
+kubectl -n leansignal port-forward "$(kubectl -n leansignal get pod -o name \
+  -l app.kubernetes.io/instance=leansignal-agent,app.kubernetes.io/component=agent)" 13133:13133   # agent health
 ```
 
 > **Keep `replicaCount: 1`.** The edge controller and metrics tracker assume one

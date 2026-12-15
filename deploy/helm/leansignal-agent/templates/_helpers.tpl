@@ -26,6 +26,17 @@ app.kubernetes.io/name: {{ include "leansignal-agent.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
+{{/* The collector pods only. selectorLabels alone (name + instance) also
+     matches the bundled Loki/Tempo pods, which add their own component label on
+     top of it — and Tempo names a port otlp-http, so a Service selecting on
+     name + instance load-balanced OTLP/HTTP onto Tempo. The Deployment's
+     spec.selector keeps plain selectorLabels: it is immutable, and changing it
+     would make every upgrade fail. */}}
+{{- define "leansignal-agent.agentSelectorLabels" -}}
+{{ include "leansignal-agent.selectorLabels" . }}
+app.kubernetes.io/component: agent
+{{- end -}}
+
 {{- define "leansignal-agent.serviceAccountName" -}}
 {{- if .Values.serviceAccount.create -}}
 {{- default (include "leansignal-agent.fullname" .) .Values.serviceAccount.name -}}

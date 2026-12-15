@@ -15,7 +15,7 @@ OTLP endpoints (in-cluster):
   http: {{ include "leansignal-agent.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.otlpHTTPPort }}
 
 Check status:
-  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "leansignal-agent.fullname" . }} -f
+  kubectl -n {{ .Release.Namespace }} logs -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=agent -f
 
 {{- if not (index .Values "victoria-metrics-single" "enabled") }}
 

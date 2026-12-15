@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Fixed
+- **Helm chart: the agent Service no longer sends OTLP/HTTP to the local
+  Tempo.** Its selector was only `app.kubernetes.io/name` + `instance`, which
+  the bundled Tempo pod carries too, and Tempo names its OTLP ingest port
+  `otlp-http` — so the Service's `:4318` endpoints included the Tempo pod. About
+  half of in-cluster OTLP/HTTP requests went straight to Tempo: metrics and logs
+  were rejected (Tempo takes only traces) and spans skipped the agent entirely
+  (never indexed, never forwarded when demanded). The collector pods now carry
+  `app.kubernetes.io/component: agent` and the Service selects on it. The
+  Deployment's own selector is unchanged (it is immutable). **On upgrade the
+  Service has no endpoints for a few seconds**, until the new pod is ready;
+  OTLP clients retry. The chart's NOTES and the docs now select the collector
+  pod by that label for `kubectl logs`, since `logs deploy/…` could also land on
+  the Loki or Tempo pod.
+
 ## [0.9.0] - 2026-09-10
 ### Changed
 - **A host install now runs a single configuration file.** The installer used to
