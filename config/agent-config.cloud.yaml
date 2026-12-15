@@ -44,7 +44,8 @@ extensions:
     local_loki_query_url: "${env:LEANSIGNAL_LOCAL_LOKI}"
     # UI edit-mode TRACE queries tunnel here (QueryRequest target QUERY_TARGET_TEMPO).
     local_tempo_query_url: "${env:LEANSIGNAL_LOCAL_TEMPO}"
-    # get_diagnosis writes cache YAML dumps here (defaults to /tmp/leansignal-agent).
+    # get_diagnosis writes cache YAML dumps here (defaults to /tmp/leansignal-agent;
+    # the directory must be owned by the agent's user).
     # Point at a mounted volume if you want them to survive a pod restart.
     # diagnostics_dir: /var/lib/leansignal/diagnostics
 

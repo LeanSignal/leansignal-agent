@@ -69,8 +69,9 @@ extensions:
     local_tempo_query_url: "http://127.0.0.1:3200"
     # Where the get_diagnosis command writes the cache YAML dumps
     # (KnownTimeseriesCache.yaml, DiscoveredTimeseriesCache.yaml,
-    # DemandTimeseriesCache.yaml). Defaults to /tmp/leansignal-agent.
-    # diagnostics_dir: /tmp/leansignal-agent
+    # DemandTimeseriesCache.yaml): the agent's own data directory, which no
+    # other user can write to. Unset, it falls back to /tmp/leansignal-agent.
+    diagnostics_dir: __DATA_DIR__/diagnostics
     #
     # Whether tenant admins may EDIT this config from the LeanSignal UI (Agents
     # page -> agent -> Configuration). Reading it is always allowed for them;

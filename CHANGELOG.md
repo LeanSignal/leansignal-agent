@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Security
+- **`get_diagnosis` no longer writes its cache dumps through a shared,
+  predictable `/tmp` path.** The three YAML dumps went to
+  `/tmp/leansignal-agent/<fixed name>` with a plain create-and-write, as root
+  on host installs. Another local user could create that directory first, or
+  plant a symlink at one of the fixed names, and have the agent overwrite any
+  file on the host. The agent now writes only into a directory that is not a
+  symlink, is owned by its own user, and is not writable by every user. It
+  creates the directory `0700` and stages each dump in a `0600` temp file that
+  it renames into place, so a planted symlink is replaced rather than followed.
+  The host config now sets `diagnostics_dir` to the agent's data directory
+  (`/var/lib/leansignal-agent/diagnostics` on Linux).
+
 ## [0.9.0] - 2026-09-10
 ### Changed
 - **A host install now runs a single configuration file.** The installer used to

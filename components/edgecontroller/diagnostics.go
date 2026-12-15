@@ -19,6 +19,8 @@ package leansignaledgecontroller
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -35,8 +37,18 @@ const (
 	// defaultDiagnosticsDir is a fixed, predictable location used when
 	// config.DiagnosticsDir is unset — findable whether the agent runs as root
 	// in a container or as a user locally (unlike the working directory or the
-	// OS-specific temp path). Override via the diagnostics_dir config key.
+	// OS-specific temp path). Override via the diagnostics_dir config key; the
+	// host installers point it at the agent's own data directory.
+	//
+	// Predictable and inside a world-writable /tmp means another local user can
+	// create it first, so writeCacheFiles only uses it once ensurePrivateDir has
+	// confirmed this process owns it and nobody else can write to it.
 	defaultDiagnosticsDir = "/tmp/leansignal-agent"
+
+	// diagnosticsDirPerm and diagnosticsFilePerm keep the dumps private to the
+	// agent's own user: they list every metric and label the host carries.
+	diagnosticsDirPerm  = 0o700
+	diagnosticsFilePerm = 0o600
 )
 
 // Top-level YAML documents (struct field order is preserved by yaml.v3, unlike
@@ -60,16 +72,17 @@ type demandCacheDoc struct {
 
 // writeCacheFiles dumps the three timeseries caches to human-readable YAML files
 // (one per cache), overwriting on each get_diagnosis. Files go in
-// config.DiagnosticsDir (OS temp dir when unset). This is preferred over logging
-// because the known cache can hold hundreds of entries. Errors are logged, not
-// fatal — the diagnosis summary line is emitted regardless.
+// config.DiagnosticsDir (defaultDiagnosticsDir when unset). This is preferred
+// over logging because the known cache can hold hundreds of entries. Errors are
+// logged, not fatal — the diagnosis summary line is emitted regardless.
 func (e *edgeControllerExtension) writeCacheFiles() {
 	dir := e.config.DiagnosticsDir
 	if dir == "" {
 		dir = defaultDiagnosticsDir
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		e.logger.Warn("diagnosis: cannot create diagnostics dir", zap.String("dir", dir), zap.Error(err))
+	if err := ensurePrivateDir(dir); err != nil {
+		e.logger.Warn("diagnosis: not writing cache files; set diagnostics_dir to a directory only the agent can write",
+			zap.String("dir", dir), zap.Error(err))
 		return
 	}
 
@@ -99,7 +112,7 @@ func (e *edgeControllerExtension) writeCacheFiles() {
 			continue
 		}
 		path := filepath.Join(dir, f.name)
-		if err := os.WriteFile(path, data, 0o644); err != nil {
+		if err := replaceFile(path, data); err != nil {
 			e.logger.Warn("diagnosis: write failed", zap.String("path", path), zap.Error(err))
 			continue
 		}
@@ -110,6 +123,79 @@ func (e *edgeControllerExtension) writeCacheFiles() {
 		zap.String("dir", dir),
 		zap.Strings("files", written),
 	)
+}
+
+// ensurePrivateDir creates dir if needed and refuses to use it unless only this
+// process's user can write to it.
+//
+// The agent may run as root, and the default location sits in a shared /tmp. A
+// plain MkdirAll + WriteFile there would happily reuse a directory another user
+// created first, and follow a symlink they planted at one of the fixed file
+// names — letting them point a root-run write at any file on the host. So the
+// directory must be a real directory (not a symlink), owned by the effective
+// user, and writable by nobody else; with that settled no one else can plant
+// anything inside it.
+func ensurePrivateDir(dir string) error {
+	if err := os.MkdirAll(dir, diagnosticsDirPerm); err != nil {
+		return fmt.Errorf("cannot create diagnostics dir: %w", err)
+	}
+
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+
+	if info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("diagnostics dir is a symlink")
+	}
+
+	if !info.IsDir() {
+		return errors.New("diagnostics dir is not a directory")
+	}
+
+	return checkDirPrivate(info, os.Geteuid())
+}
+
+// replaceFile writes data to a temp file beside path and renames it into place.
+// rename replaces whatever entry is at path, symlink included, instead of
+// writing through it, and readers never see a half-written dump.
+func replaceFile(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+
+	tmpPath := tmp.Name()
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+
+		return err
+	}
+
+	// CreateTemp already uses 0600; Chmod keeps that explicit should the
+	// constant ever change.
+	if err := tmp.Chmod(diagnosticsFilePerm); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+
+		return err
+	}
+
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+
+		return err
+	}
+
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+
+		return err
+	}
+
+	return nil
 }
 
 // marshalYAML renders v as YAML with 2-space indentation.

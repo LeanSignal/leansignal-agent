@@ -80,6 +80,8 @@ type Config struct {
 	// DiagnosticsDir is where the get_diagnosis command writes the cache dump
 	// files (KnownTimeseriesCache.yaml, DiscoveredTimeseriesCache.yaml,
 	// DemandTimeseriesCache.yaml). Defaults to /tmp/leansignal-agent when empty.
+	// The directory must be owned by the agent's user and not writable by every
+	// user, otherwise nothing is written (see ensurePrivateDir).
 	DiagnosticsDir string `mapstructure:"diagnostics_dir"`
 
 	// RemoteConfigWrite allows the LeanSignal UI to edit this agent's collector
