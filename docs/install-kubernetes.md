@@ -206,7 +206,7 @@ All under `nodeCollector.`; the chart's
 | `podSecurityContext` | `{}` (automatic, by mode) | a non-empty map replaces the automatic one verbatim |
 | `resources` | requests 100m / 128Mi, limits 1 CPU / 512Mi | keep a memory limit: the memory limiter works in % of it |
 | `gomemlimit` | `400MiB` | keep at ~75-80% of the memory limit |
-| `exporter.queueSizeBytes` | `32000000` | per-node buffer while the agent is unreachable, in memory (lost if the node collector pod restarts meanwhile); requests are retried until the agent is back |
+| `exporter.queueSizeBytes` | `32000000` | per-node buffer while the agent is unreachable; requests are retried until the agent is back. On disk next to the log checkpoints when they are on (mode `full`), so a node collector restart during an outage loses nothing; in memory otherwise (`kubeletOnly`, pod logs or checkpoints off), and lost if the pod restarts meanwhile |
 | `existingConfigMap` | `""` | your own node collector config (a `config.yaml` key) instead of the rendered one |
 | `priorityClassName`, `nodeSelector`, `tolerations`, `affinity`, `updateStrategy`, `podAnnotations`, `podLabels`, `extraEnv`, `extraVolumes`, `extraVolumeMounts` | | as usual; `tolerations` default to every taint, `nodeSelector` to Linux, `affinity` excludes Fargate and virtual nodes |
 | `serviceAccount.create` / `.name`, `rbac.create`, `rbac.kubeletProxy` | `true`, `""`, `true`, `false` | its own ServiceAccount and ClusterRole |
@@ -637,8 +637,9 @@ unauthenticated and stays inside the cluster; the chart's optional
 `networkPolicy` always admits the release's own node collectors. Node
 collectors forward everything; the agent writes it all to its local stores and
 sends only what is demanded to LeanSignal. While the agent is unreachable each
-node collector keeps up to `nodeCollector.exporter.queueSizeBytes` (32 MB) in
-memory and retries until the agent is back.
+node collector keeps up to `nodeCollector.exporter.queueSizeBytes` (32 MB) and
+retries until the agent is back. In mode `full` this buffer is on the node,
+next to the log checkpoints, so it survives a node collector restart.
 
 **What you set, and what is automatic.**
 
@@ -751,7 +752,7 @@ prints `0`. More in [Edge releases](#edge-releases-another-cluster).
 |---|---|---|
 | DaemonSet `UP-TO-DATE` below `DESIRED`; `kubectl -n leansignal get events --field-selector reason=FailedCreate` shows `violates PodSecurity "restricted:latest": … hostPath` | The namespace (or a cluster-wide default) does not allow `privileged`, and the chart could not tell | Label the namespace `privileged`, or `nodeCollector.mode=kubeletOnly` — see [Modes and Pod Security](#modes-and-pod-security) |
 | Node collector logs: `info … Exporting failed. Will retry the request after interval … otlp/central … dial tcp <IP>:4317: connect: connection refused` | The agent is not ready yet (first seconds after install) or restarting | Nothing, if it stops once the agent pod is Ready: the data is retried, not lost. If it goes on, check the agent pod and step 3 above |
-| `error … Exporting failed. Dropping data.` | Data was lost: the per-node buffer filled during a long outage, or a hand-managed config without `max_elapsed_time: 0` | Bring the agent back; raise `nodeCollector.exporter.queueSizeBytes` for longer outages |
+| `error … Exporting failed. Dropping data.` | Data was lost: the per-node buffer filled during a long outage, or a hand-managed config without `max_elapsed_time: 0`. Exception: with `interrupted due to shutdown` from a node collector in mode `full`, the requests stay in the on-disk buffer and the next pod sends them | Bring the agent back; raise `nodeCollector.exporter.queueSizeBytes` for longer outages |
 | In cluster B: `Will retry` with `i/o timeout` or `connection refused` to `A_ADDRESS:4317`, nothing from B in A | B's pods cannot reach A's port 4317 | Test from a pod in B: `kubectl run nc --rm -it --image=busybox:1.37.0 --restart=Never -- nc -vz -w 3 A_HOST 4317`; fix the load balancer, firewall or `otlpFrom` |
 | Two clusters show up as one in the Kubernetes integration | Both releases use the same `clusterName` (empty means the release name, usually `leansignal-agent` on both) | Give each cluster its own `clusterName` |
 | `kubectl logs deploy/leansignal-agent-leansignal-agent` prints Loki's or Tempo's log | That Deployment's selector also matches the Loki and Tempo pods | Select by label: `-l app.kubernetes.io/instance=leansignal-agent,app.kubernetes.io/component=agent` |
@@ -976,9 +977,10 @@ helm uninstall leansignal-agent -n leansignal
 This removes everything in [What gets created](#what-gets-created) except the
 VictoriaMetrics PVC (delete it with `kubectl -n leansignal delete pvc …`, or
 delete the namespace), the namespace and its Pod Security label, and — in mode
-`full` — the read-offset directory on each node,
-`/var/lib/leansignal-agent/leansignal_leansignal-agent` (tens to a few hundred
-kilobytes). A later install with the same release name and namespace picks
+`full` — the read-offset and buffer directory on each node,
+`/var/lib/leansignal-agent/leansignal_leansignal-agent` (about a megabyte; the
+buffer files do not shrink, so after a long agent outage up to
+`nodeCollector.exporter.queueSizeBytes` per signal). A later install with the same release name and namespace picks
 these offsets up: its collectors first read what pods logged in between, as far
 as the log files still exist on the node — no gap, but after a long pause a
 burst of old lines. For a fresh start, remove the directory on each node, e.g.

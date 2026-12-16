@@ -116,6 +116,15 @@ All notable changes to this project are documented here. The format is based on
   two are equivalent).
 
 ### Fixed
+- **Helm chart: a node collector restarted during an agent outage no longer
+  loses what it had read.** Its export buffer was in memory while the log read
+  offsets on the node had already moved past those lines, so a node collector
+  restart (rollout, eviction, OOM) while the agent was unreachable lost every
+  line read since the outage began — 35 of 35 lines in a 60 s outage on kind.
+  In mode `full` the buffer is now on the node next to the offsets
+  (`sending_queue.storage: file_storage/filelog`); the same test lost none. The
+  checkpoint directory holds the buffer files too (about 1 MB; they do not
+  shrink after an outage).
 - **Release archives contain `config/agent-config.example.yaml` and
   `config/agent-config.edge.yaml` again.** Both were mapped to `dst: config`,
   which GoReleaser reads as a file name: the archives had one file called

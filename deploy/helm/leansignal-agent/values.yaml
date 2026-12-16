@@ -477,7 +477,9 @@ nodeCollector:
   gomemlimit: "400MiB"
 
   exporter:
-    # In-memory buffer per node, in bytes, while the agent is unreachable.
+    # Buffer per node, in bytes, while the agent is unreachable. On disk under
+    # logs.checkpoints.hostPath when checkpoints are on (mode full, the
+    # default), so it survives a node collector restart; in memory otherwise.
     queueSizeBytes: 32000000
 
   # Advanced: a ConfigMap you manage (with a config.yaml key) replaces the

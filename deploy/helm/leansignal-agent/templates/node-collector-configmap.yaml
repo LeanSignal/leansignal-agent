@@ -188,6 +188,13 @@ data:
         # the agent still runs that limit. Also the only batching here.
         sending_queue:
           enabled: true
+        {{- if $ckpt }}
+          # On the checkpoint hostPath, next to the filelog offsets: the
+          # offsets move on when a line is read, not when the agent has it, so
+          # an in-memory queue lost every line read during an agent outage if
+          # the collector restarted before the agent was back.
+          storage: file_storage/filelog
+        {{- end }}
           sizer: bytes
           queue_size: {{ $nc.exporter.queueSizeBytes | int }}
           batch:
