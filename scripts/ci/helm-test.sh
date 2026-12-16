@@ -208,7 +208,7 @@ if grep -qE '/var/log/pods/leansignal_.{58}\*/agent/\*\.log' "$(t longname node-
   ok "longname: self-exclusion uses the 58-char pod-name prefix"; else bad "longname: self-exclusion prefix"; fi
 
 # auto mode on a namespace that enforces restricted: stub the lookup.
-cp -r "$W" "$OUT/chart-restricted"
+rm -rf "$OUT/chart-restricted"; cp -r "$W" "$OUT/chart-restricted"
 sed -i 's|{{- \$ns := lookup "v1" "Namespace" "" .Release.Namespace -}}|{{- $ns := dict "metadata" (dict "labels" (dict "pod-security.kubernetes.io/enforce" "restricted")) -}}|' \
   "$OUT/chart-restricted/templates/_helpers.tpl"
 CHART_DIR="$OUT/chart-restricted" render auto-restricted "${CENTRAL[@]}"
@@ -245,7 +245,7 @@ hasnt notes-own-nonc notes "has no kubeletstats receiver" "own config notes with
 
 # An installer without `get` on namespaces: lookup errors out (only NotFound
 # yields an empty result). An explicit mode must not need it - NOTES included.
-cp -r "$NC" "$OUT/chart-forbidden"
+rm -rf "$OUT/chart-forbidden"; cp -r "$NC" "$OUT/chart-forbidden"
 sed -i 's|{{- \$ns := lookup "v1" "Namespace" "" .Release.Namespace -}}|{{- $ns := fail "namespaces is forbidden" -}}|' \
   "$OUT/chart-forbidden/templates/_helpers.tpl"
 for m in full kubeletOnly; do
@@ -257,7 +257,7 @@ if "$HELM" template "$REL" "$OUT/chart-forbidden" -n "$NS" "${CENTRAL[@]}" >/dev
 
 # The helper's built-in nodeCollector defaults must equal values.yaml: render
 # with the block removed from values.yaml (as after --reuse-values) and compare.
-cp -r "$W" "$OUT/chart-nodefaults"
+rm -rf "$OUT/chart-nodefaults"; cp -r "$W" "$OUT/chart-nodefaults"
 awk '/^nodeCollector:/{skip=1; next} skip && /^[^ #]/{skip=0} !skip' "$W/values.yaml" >"$OUT/chart-nodefaults/values.yaml"
 CHART_DIR="$OUT/chart-nodefaults" render nodefaults "${CENTRAL[@]}" --set nodeCollector.enabled=true
 render default-full "${CENTRAL[@]}" --set nodeCollector.enabled=true
@@ -267,13 +267,13 @@ else bad "built-in nodeCollector defaults differ from values.yaml (see $OUT/node
 
 # helm upgrade --reuse-values from the last release reuses THAT chart's values.yaml.
 if OLD_VALUES="$(git -C "$REPO_ROOT" show "$REUSE_FROM:deploy/helm/leansignal-agent/values.yaml" 2>/dev/null)"; then
-  cp -r "$W" "$OUT/chart-reuse"
+  rm -rf "$OUT/chart-reuse"; cp -r "$W" "$OUT/chart-reuse"
   printf '%s\n' "$OLD_VALUES" >"$OUT/chart-reuse/values.yaml"
   CHART_DIR="$OUT/chart-reuse" render reuse "${CENTRAL[@]}"
   missing reuse node-collector-daemonset.yaml
   has reuse configmap.yaml "kubeletstats:" "reuse: legacy kubeletstats kept"
   has reuse configmap.yaml "transform/cluster_name" "reuse: cluster name still stamped"
-  cp -r "$NC" "$OUT/chart-reuse-notes"
+  rm -rf "$OUT/chart-reuse-notes"; cp -r "$NC" "$OUT/chart-reuse-notes"
   printf '%s\n' "$OLD_VALUES" >"$OUT/chart-reuse-notes/values.yaml"
   NC="$OUT/chart-reuse-notes" notes reuse-notes "${CENTRAL[@]}"
   has reuse-notes notes "no nodeCollector block" "reuse notes: say the node collector is off and why"
