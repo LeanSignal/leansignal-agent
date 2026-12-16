@@ -250,7 +250,7 @@ if [ -z "$common" ]; then ok "twins: same release name in two namespaces, no clu
 else bad "twins: cluster-scoped names collide: $common"; fi
 for x in a b; do
   for role in "ns-$x-$FULL" "ns-$x-$FULL-node"; do
-    if grep -A2 '^  kind: ClusterRole$' "$OUT/twins-$x.yaml" | grep -qx "  name: $role"; then
+    if grep -A2 '^  kind: ClusterRole$' "$OUT/twins-$x.yaml" | grep -x "  name: $role" >/dev/null; then
       ok "twins-$x: a binding refers to ClusterRole $role"; else bad "twins-$x: no roleRef to $role"; fi
   done
 done
