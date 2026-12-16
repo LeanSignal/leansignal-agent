@@ -25,7 +25,13 @@ spec:
         {{- with $np.otlpFrom }}
         {{- toYaml . | nindent 8 }}
         {{- else }}
+        # Every pod in the cluster (pods only: not node IPs, hostNetwork pods,
+        # or traffic through a load balancer or NodePort).
         - namespaceSelector: {}
+        {{- end }}
+        {{- range $np.otlpFromCIDRs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
         {{- end }}
       ports:
         - port: 4317

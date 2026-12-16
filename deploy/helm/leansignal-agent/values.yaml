@@ -552,8 +552,18 @@ openshift:
 # allowed.
 networkPolicy:
   enabled: false
-  # NetworkPolicyPeer list allowed to send OTLP; empty = every namespace.
+  # NetworkPolicyPeer list allowed to send OTLP. Empty = every pod in every
+  # namespace - pods only: a namespaceSelector does not match node IPs,
+  # hostNetwork pods, or what arrives through a load balancer or NodePort
+  # (edge agents in other clusters, agents on hosts). Add those to
+  # otlpFromCIDRs.
   otlpFrom: []
+  # Extra source ranges (ipBlock peers), e.g. [10.20.0.0/16] for edge
+  # clusters or hosts on a peered network. Through a load balancer or
+  # NodePort the source the policy sees can be a node or load balancer IP
+  # rather than the client's (externalTrafficPolicy Cluster SNATs to a node
+  # IP; Local keeps the client's): allow that range.
+  otlpFromCIDRs: []
 
 service:
   # ClusterIP service exposing the OTLP receivers for in-cluster apps.

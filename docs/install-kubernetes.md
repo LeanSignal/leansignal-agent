@@ -256,7 +256,15 @@ acceptable.
 **NetworkPolicy:** in-cluster OTLP is plaintext and unauthenticated, as usual
 for in-cluster collectors. `networkPolicy.enabled=true` restricts ingress to the
 agent pod to its OTLP (and Loki push) ports, from `networkPolicy.otlpFrom`
-(default: every namespace); this release's node collectors are always allowed.
+(default: every pod in every namespace) and `networkPolicy.otlpFromCIDRs`;
+this release's node collectors are always allowed. The default matches pods
+only: traffic from node IPs, `hostNetwork` pods, agents on hosts and edges in
+other clusters (through a load balancer or NodePort) is dropped until you add
+its source range to `otlpFromCIDRs`, e.g.
+`--set-json 'networkPolicy.otlpFromCIDRs=["10.20.0.0/16"]'`. Through a load
+balancer or NodePort the source the policy sees can be a node or load balancer
+IP rather than the client's (`externalTrafficPolicy: Cluster` SNATs to a node
+IP; `Local` keeps the client's): allow that range.
 
 ## Platform notes
 
@@ -792,8 +800,9 @@ unauthenticated, and the edge forwarder speaks plaintext gRPC — the chart has
 no TLS setting for it, so the chart's `ingress` (which terminates TLS) is not a
 way in for edges. Keep the path private (internal load balancer, VPN or
 peering) and restrict who may connect (`loadBalancerSourceRanges`, firewall).
-If you enable the chart's `networkPolicy`, its `otlpFrom` must also admit that
-traffic.
+If you enable the chart's `networkPolicy` on A, add B's source range to
+`networkPolicy.otlpFromCIDRs` (`otlpFrom` matches pods in A only, not traffic
+that arrives through a load balancer or NodePort).
 
 Check it from A, as in step 4 above with B's cluster name:
 `count by (leansignal_agent_name, leansignal_mode) (otelcol_process_uptime_seconds_total{k8s_cluster_name="prod-us1"})`
@@ -810,7 +819,7 @@ prints `0`. More in [Edge releases](#edge-releases-another-cluster).
 | DaemonSet `UP-TO-DATE` below `DESIRED`; `kubectl -n leansignal get events --field-selector reason=FailedCreate` shows `violates PodSecurity "restricted:latest": … hostPath` | The namespace (or a cluster-wide default) does not allow `privileged`, and the chart could not tell | Label the namespace `privileged`, or `nodeCollector.mode=kubeletOnly` — see [Modes and Pod Security](#modes-and-pod-security) |
 | Node collector logs: `info … Exporting failed. Will retry the request after interval … otlp/central … dial tcp <IP>:4317: connect: connection refused` | The agent is not ready yet (first seconds after install) or restarting | Nothing, if it stops once the agent pod is Ready: the data is retried, not lost. If it goes on, check the agent pod and step 3 above |
 | `error … Exporting failed. Dropping data.` | Data was lost: the per-node buffer filled during a long outage, or a hand-managed config without `max_elapsed_time: 0`. Exception: with `interrupted due to shutdown` from a node collector in mode `full`, the requests stay in the on-disk buffer and the next pod sends them | Bring the agent back; raise `nodeCollector.exporter.queueSizeBytes` for longer outages |
-| In cluster B: `Will retry` with `i/o timeout` or `connection refused` to `A_ADDRESS:4317`, nothing from B in A | B's pods cannot reach A's port 4317 | Test from a pod in B: `kubectl run nc --rm -it --image=busybox:1.37.0 --restart=Never -- nc -vz -w 3 A_HOST 4317`; fix the load balancer, firewall or `otlpFrom` |
+| In cluster B: `Will retry` with `i/o timeout` or `connection refused` to `A_ADDRESS:4317`, nothing from B in A | B's pods cannot reach A's port 4317 | Test from a pod in B: `kubectl run nc --rm -it --image=busybox:1.37.0 --restart=Never -- nc -vz -w 3 A_HOST 4317`; fix the load balancer, firewall or `networkPolicy.otlpFromCIDRs` |
 | Two clusters show up as one in the Kubernetes integration | Both releases use the same `clusterName` (empty means the release name, usually `leansignal-agent` on both) | Give each cluster its own `clusterName` |
 | `kubectl logs deploy/leansignal-agent-leansignal-agent` prints Loki's or Tempo's log | That Deployment's selector also matches the Loki and Tempo pods | Select by label: `-l app.kubernetes.io/instance=leansignal-agent,app.kubernetes.io/component=agent` |
 

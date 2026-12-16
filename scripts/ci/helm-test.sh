@@ -217,6 +217,12 @@ render options "${CENTRAL[@]}" --set networkPolicy.enabled=true --set nodeCollec
   --set-json 'nodeCollector.logs.excludeNamespaces=[]' --set nodeCollector.hostMetrics.enabled=false \
   --set-json 'nodeCollector.tolerations=[]' --set nodeCollector.kubeletStats.insecureSkipVerify=false
 has options networkpolicy.yaml "app.kubernetes.io/component: node-collector" "NetworkPolicy admits the node collectors"
+has options networkpolicy.yaml "- namespaceSelector: {}" "NetworkPolicy default: every pod"
+hasnt options networkpolicy.yaml "ipBlock" "NetworkPolicy: no ipBlock by default"
+render np-cidrs "${CENTRAL[@]}" --set networkPolicy.enabled=true --set-json 'networkPolicy.otlpFromCIDRs=["10.20.0.0/16","192.168.1.0/24"]'
+has np-cidrs networkpolicy.yaml 'cidr: "10.20.0.0/16"' "otlpFromCIDRs: first range"
+has np-cidrs networkpolicy.yaml 'cidr: "192.168.1.0/24"' "otlpFromCIDRs: second range"
+has np-cidrs networkpolicy.yaml "- namespaceSelector: {}" "otlpFromCIDRs keeps the in-cluster default"
 has options node-collector-rbac.yaml "nodes/pods" "volumes: nodes/pods"
 has options node-collector-configmap.yaml "extra_metadata_labels: [k8s.volume.type]" "volumes: volume metadata"
 has options node-collector-configmap.yaml "insecure_skip_verify: false" "kubelet TLS verification can be enabled"

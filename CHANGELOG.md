@@ -75,6 +75,9 @@ All notable changes to this project are documented here. The format is based on
   `global.compatibility.openshift.adaptSecurityContext=force`).
 - **Helm chart: optional `networkPolicy`** for the agent pod's OTLP (and Loki
   push) ports; the release's node collectors are always admitted.
+  `networkPolicy.otlpFrom` (default: every pod in every namespace) and
+  `networkPolicy.otlpFromCIDRs` (`ipBlock` ranges for edges, hosts and
+  load-balancer traffic, which no pod selector matches).
 - `k8s-install.sh --no-node-collector` and `--node-collector-mode`. Without
   them the installer labels the namespace Pod Security `privileged` **only if it
   carries no enforce label**; a level set deliberately is left alone (the node
