@@ -5,6 +5,11 @@
 {{- $hostMetrics := include "leansignal-agent.nodeCollector.hostMetricsOn" . }}
 {{- $podLogs := include "leansignal-agent.nodeCollector.logsOn" . }}
 {{- $ckpt := and $podLogs $nc.logs.checkpoints.enabled }}
+{{- /* A merged line can overshoot maxLogSize by one 16 KiB partial; above
+       240 KiB it could pass Loki's 256 KiB entry limit and be dropped whole. */}}
+{{- if and $podLogs (gt ($nc.logs.maxLogSize | int) 245760) }}
+{{- fail (printf "nodeCollector.logs.maxLogSize %d: use at most 245760 (240 KiB). A merged line can overshoot it by one 16 KiB partial, and Loki refuses entries over 256 KiB" ($nc.logs.maxLogSize | int)) }}
+{{- end }}
 {{- $k8sattr := $nc.k8sAttributes.enabled }}
 {{- $metricsRx := list "otlp" }}
 {{- if $nc.kubeletStats.enabled }}{{ $metricsRx = append $metricsRx "kubeletstats" }}{{ end }}
@@ -95,7 +100,20 @@ data:
         {{- if $ckpt }}
         storage: file_storage/filelog
         {{- end }}
+        # Cap on one line as written in the file (default 1 MiB): a longer one
+        # is cut into pieces of this size. Loki refuses entries over 256 KiB
+        # and drops them whole; at this cap the first piece keeps the runtime
+        # prefix (timestamp, stream) and so is always under 256 KiB. Only
+        # lines the runtime did not split itself get here (containerd and
+        # Docker split at 16 KiB by default).
+        max_log_size: 262144
         operators:
+          # The pieces after the first have no runtime prefix: the container
+          # parser cannot read them and would log each one, content included,
+          # as an error. Drop them here, i.e. truncate the line at 256 KiB.
+          - type: filter
+            id: drop-cut-off-rest
+            expr: 'not (body matches "^\\{" or body matches "^[^ ]+ (stdout|stderr) ")'
           - type: container
             id: container-parser
             max_log_size: {{ $nc.logs.maxLogSize | int }}

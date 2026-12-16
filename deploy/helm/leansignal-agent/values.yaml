@@ -430,6 +430,9 @@ nodeCollector:
     # partial lines: once exceeded, what is merged so far is sent as one
     # entry (it can overshoot by one partial) and the rest continues as
     # further entries. Nothing is dropped: a 150 KB line arrives as two.
+    # At most 245760 (240 KiB), so an entry stays under Loki's 256 KiB limit.
+    # A line the runtime did not split (containerd with
+    # max_container_log_line_size -1) is cut at 256 KiB; the rest is dropped.
     maxLogSize: 102400
     checkpoints:
       # Keep read offsets on the node (<hostPath>/<namespace>_<release>), so a

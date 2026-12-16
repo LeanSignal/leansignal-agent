@@ -147,6 +147,9 @@ for mode in central edge; do
           has "$n" node-collector-configmap.yaml "/var/log/pods/kube-system_*/*/*.log" "full: kube-system excluded"
           has "$n" node-collector-configmap.yaml "/var/log/pods/${NS}_$FULL-node-*/agent/*.log" "full: own pods excluded"
           has "$n" node-collector-configmap.yaml "root_path: /hostfs" "full: hostmetrics on /hostfs"
+          # Loki refuses entries over 256 KiB: cut unsplit lines there, drop the rest quietly.
+          has "$n" node-collector-configmap.yaml "        max_log_size: 262144" "full: filelog cuts lines at 256 KiB"
+          has "$n" node-collector-configmap.yaml "id: drop-cut-off-rest" "full: cut-off pieces dropped before the container parser"
           hasnt "$n" node-collector-configmap.yaml "filesystem:" "full: no filesystem scraper (no host rootfs)"
         else
           hasnt "$n" node-collector-daemonset.yaml "hostPath" "kubeletOnly: no hostPath"
@@ -199,6 +202,13 @@ elif grep -q 'clusterName "bad/name"' "$OUT/badname.err"; then ok "invalid clust
 if "$HELM" template "$REL" "$W" -n "$NS" "${CENTRAL[@]}" --set nodeCollector.mode=nope >/dev/null 2>"$OUT/badmode.err"; then
   bad "invalid nodeCollector.mode accepted"
 else ok "invalid nodeCollector.mode rejected"; fi
+
+# maxLogSize + one 16 KiB partial must stay under Loki's 256 KiB.
+render maxlog-ok "${CENTRAL[@]}" --set nodeCollector.mode=full --set nodeCollector.logs.maxLogSize=245760
+has maxlog-ok node-collector-configmap.yaml "max_log_size: 245760" "maxLogSize 245760 accepted"
+if "$HELM" template "$REL" "$W" -n "$NS" "${CENTRAL[@]}" --set nodeCollector.mode=full --set nodeCollector.logs.maxLogSize=245761 >/dev/null 2>"$OUT/maxlog.err"; then
+  bad "maxLogSize over 240 KiB accepted"
+elif grep -q 'maxLogSize 245761: use at most 245760' "$OUT/maxlog.err"; then ok "maxLogSize over 240 KiB rejected"; else bad "maxLogSize: $(cat "$OUT/maxlog.err")"; fi
 
 render options "${CENTRAL[@]}" --set networkPolicy.enabled=true --set nodeCollector.kubeletStats.volumes.enabled=true \
   --set-json 'nodeCollector.logs.excludeNamespaces=[]' --set nodeCollector.hostMetrics.enabled=false \

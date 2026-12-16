@@ -217,7 +217,7 @@ All under `nodeCollector.`; the chart's
 | `hostMetrics.enabled` / `.collectionInterval` | `true` / `30s` | host metrics (mode `full` only) |
 | `logs.enabled` | `true` | container logs (mode `full` only, and only with the top-level `logs.enabled`) |
 | `logs.excludeNamespaces` | `[kube-system]` | namespaces whose pod logs are skipped |
-| `logs.maxLogSize` | `102400` | longer lines are split into several entries, not truncated |
+| `logs.maxLogSize` | `102400` | cap on merging the runtime's 16 KiB partial lines: a longer line is split into several entries, not truncated. At most `245760` (240 KiB), so no entry passes Loki's 256 KiB limit. A line the runtime did not split (containerd with `max_container_log_line_size: -1`) is truncated at 256 KiB |
 | `logs.checkpoints.enabled` / `.hostPath` | `true` / `/var/lib/leansignal-agent` | keep read offsets on the node, in `<hostPath>/<namespace>_<release>`; off, a restarted collector starts at the end of each file |
 | `logs.dockerContainers` | `false` | also mount `/var/lib/docker/containers`, for nodes running Docker Engine through cri-dockerd |
 | `k8sAttributes.enabled` | `true` | workload names and `service_name` on pod data |
