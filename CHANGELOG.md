@@ -98,6 +98,13 @@ All notable changes to this project are documented here. The format is based on
   what pods may use. `receivers.k8sCluster.collectionInterval` (30s).
 
 ### Changed
+- **Helm chart: ClusterRole and ClusterRoleBinding names carry the release
+  namespace** (`<namespace>-<release>-leansignal-agent`, and `…-node` for the
+  node collector), like the OpenShift SCC already did. Before, a second
+  release with the same name in another namespace — e.g. an edge release next
+  to its central — failed to install: `ClusterRole
+  "leansignal-agent-leansignal-agent" … exists and cannot be imported into
+  the current release`.
 - **Helm chart 0.10.0: the agent no longer runs `kubeletstats` while the node
   collector is enabled** (it would collect its own node twice), and its
   ClusterRole drops `nodes/stats` then. `receivers.kubeletStats` only applies
@@ -215,6 +222,12 @@ All notable changes to this project are documented here. The format is based on
   add `max_recv_msg_size_mib: 16` to the central's `otlp` gRPC protocol.
 
 ### Upgrade notes (Helm chart 0.9.x → 0.10)
+- **The agent's ClusterRole and ClusterRoleBinding are renamed** to
+  `<namespace>-<release>-leansignal-agent` (were `<release>-leansignal-agent`;
+  the node collector's are `<namespace>-<release>-leansignal-agent-node`).
+  Helm creates the new objects and deletes the old ones in the same upgrade;
+  update anything that refers to the old names (policy exceptions, audit
+  rules, GitOps ignore lists).
 - **Command:** `helm upgrade … --reset-then-reuse-values` (Helm >= 3.14) or
   `-f values.yaml`. Plain `--reuse-values` reuses the old chart's defaults,
   which have no `nodeCollector` block: the node collector stays off and the
@@ -250,8 +263,11 @@ All notable changes to this project are documented here. The format is based on
   `nodeCollector.logs.enabled=false`. They also forward their logs and traces
   now: if the central runs with `logs.enabled=false` / `traces.enabled=false`,
   set the same on the edge, or the central refuses every batch. An edge release
-  in the central's own cluster must set `nodeCollector.enabled=false` (one
-  release per cluster runs the node collector). Data from edges still on 0.9
+  in the central's own cluster must set `nodeCollector.enabled=false`,
+  `receivers.k8sCluster.enabled=false` and `receivers.kubeletStats.enabled=false`
+  (else the cluster is collected twice: every `k8s_cluster` series, and the
+  edge's own node through its legacy kubelet scrape), keep the central's
+  `clusterName` and set its own `leansignal.agentName`. Data from edges still on 0.9
   carries no cluster name; the central does not stamp its own on it. **Give
   each edge its own `clusterName`** (or `leansignal.agentName`): without
   either it is the release name — with the usual `leansignal-agent` the same

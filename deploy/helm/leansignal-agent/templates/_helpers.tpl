@@ -37,6 +37,14 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: agent
 {{- end -}}
 
+{{/* Cluster-scoped objects (ClusterRole/Binding) carry the release namespace,
+     like the SCC: fullname alone is the same for two releases of the same name
+     in different namespaces, and the second install failed on the first's
+     ClusterRole. No truncation: RBAC names are not limited to 63 characters. */}}
+{{- define "leansignal-agent.clusterRoleName" -}}
+{{- printf "%s-%s" .Release.Namespace (include "leansignal-agent.fullname" .) -}}
+{{- end -}}
+
 {{- define "leansignal-agent.serviceAccountName" -}}
 {{- if .Values.serviceAccount.create -}}
 {{- default (include "leansignal-agent.fullname" .) .Values.serviceAccount.name -}}
@@ -436,6 +444,11 @@ app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- else -}}
 {{- $sa.name | default "default" -}}
 {{- end -}}
+{{- end -}}
+
+{{/* The node collector's ClusterRole/Binding (cluster-scoped: namespace prefix). */}}
+{{- define "leansignal-agent.nodeCollector.clusterRoleName" -}}
+{{- printf "%s-%s" .Release.Namespace (include "leansignal-agent.nodeCollector.fullname" .) -}}
 {{- end -}}
 
 {{/* Name of the OpenShift SCC (cluster-scoped, hence the namespace prefix). */}}

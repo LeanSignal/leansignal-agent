@@ -55,6 +55,11 @@ has()   { if found "$1" "$2" "$3"; then ok "$1: $4"; else bad "$1: $4 (no '$3' i
 hasnt() { if found "$1" "$2" "$3"; then bad "$1: $4 ('$3' in $2)"; else ok "$1: $4"; fi; }
 exists()  { if [ -f "$(t "$1" "$2")" ]; then ok "$1: renders $2"; else bad "$1: $2 missing"; fi; }
 missing() { if [ -f "$(t "$1" "$2")" ]; then bad "$1: $2 rendered"; else ok "$1: no $2"; fi; }
+# clusterscoped <name>: "Kind/name" of every cluster-scoped object rendered
+clusterscoped() {
+  awk '/^---/{k=""; m=0} /^kind: /{k=$2} /^metadata:/{m=1; next}
+       m && /^  name: /{ if (k ~ /^(ClusterRole|ClusterRoleBinding|SecurityContextConstraints)$/) print k "/" $2; m=0 }' "$OUT/$1.yaml" | sort
+}
 
 # NOTES.txt: helm template never renders it, so a chart copy renders a copy of
 # it (outside templates/, which .Files cannot read) as a ConfigMap through tpl.
@@ -102,6 +107,11 @@ for mode in central edge; do
         missing "$n" secret.yaml
       fi
 
+      # Cluster-scoped names carry the namespace (two same-named releases).
+      has "$n" rbac.yaml "name: $NS-$FULL" "agent ClusterRole/Binding named <namespace>-<fullname>"
+      if clusterscoped "$n" | grep -Ev "^[A-Za-z]+/$NS-" >"$OUT/$n.unprefixed"; then
+        bad "$n: cluster-scoped objects without the namespace prefix: $(tr '\n' ' ' <"$OUT/$n.unprefixed")"
+      else ok "$n: every cluster-scoped name starts with the namespace"; fi
       if [ "$nc" = off ]; then
         missing "$n" node-collector-daemonset.yaml
         has "$n" configmap.yaml "kubeletstats:" "legacy kubeletstats on the agent"
@@ -116,6 +126,7 @@ for mode in central edge; do
         has "$n" node-collector-configmap.yaml "wait_for_metadata: false" "k8sattributes does not block startup"
         hasnt "$n" node-collector-configmap.yaml "wait_for_metadata: true" "k8sattributes never waits for the pod cache"
         has "$n" node-collector-daemonset.yaml 'value: "lsa/$(K8S_NODE_NAME)"' "node agent name <cluster>/<node>"
+        has "$n" node-collector-rbac.yaml "name: $NS-$FULL-node" "node ClusterRole/Binding named <namespace>-<fullname>-node"
         for s in LEANSIGNAL_AGENT_KEY secretKeyRef "privileged:" hostNetwork hostPID; do
           hasnt "$n" node-collector-daemonset.yaml "$s" "DaemonSet without $s"
         done
@@ -224,6 +235,25 @@ for kv in 1.29.0 1.30.9; do
   has "rro-$kv" node-collector-daemonset.yaml "path: /var/log/pods" "still mounts pod logs"
 done
 hasnt rro-1.31.0 node-collector-daemonset.yaml "mountPropagation" "no mountPropagation (recursiveReadOnly needs None)"
+
+# Two releases of the same name in different namespaces (an edge next to its
+# central): no cluster-scoped name in common, and every binding points at its
+# own release's role.
+render twins-a "${CENTRAL[@]}" --set openshift.enabled=true --set nodeCollector.mode=full -n ns-a
+render twins-b "${EDGE[@]}" --set openshift.enabled=true --set nodeCollector.mode=full -n ns-b
+clusterscoped twins-a >"$OUT/twins-a.names"; clusterscoped twins-b >"$OUT/twins-b.names"
+if [ "$(wc -l <"$OUT/twins-a.names")" -ge 5 ] && [ "$(wc -l <"$OUT/twins-b.names")" -ge 5 ]; then
+  ok "twins: both render ClusterRoles, ClusterRoleBindings and the SCC"
+else bad "twins: expected >= 5 cluster-scoped objects each ($(tr '\n' ' ' <"$OUT/twins-a.names"))"; fi
+common="$(comm -12 "$OUT/twins-a.names" "$OUT/twins-b.names")"
+if [ -z "$common" ]; then ok "twins: same release name in two namespaces, no cluster-scoped name collides"
+else bad "twins: cluster-scoped names collide: $common"; fi
+for x in a b; do
+  for role in "ns-$x-$FULL" "ns-$x-$FULL-node"; do
+    if grep -A2 '^  kind: ClusterRole$' "$OUT/twins-$x.yaml" | grep -qx "  name: $role"; then
+      ok "twins-$x: a binding refers to ClusterRole $role"; else bad "twins-$x: no roleRef to $role"; fi
+  done
+done
 
 render nologs "${CENTRAL[@]}" --set logs.enabled=false
 hasnt nologs node-collector-configmap.yaml "filelog" "logs.enabled=false: no pod logs"

@@ -384,9 +384,43 @@ for it. The wrapper equivalent is
   `nodeCollector.logs.enabled=false`. If the central runs with
   `logs.enabled=false` (or `traces.enabled=false`), set the same on the edge
   release, or the central refuses every batch.
-- An edge release in the **same** cluster as its central (e.g. another
-  namespace) must set `nodeCollector.enabled=false`: one release per cluster
-  runs the node collector.
+- An edge release in the **same** cluster as its central (another namespace,
+  e.g. a team's own forwarder) must not collect the cluster a second time.
+  The central already covers it, so set all three:
+  - `nodeCollector.enabled=false` — one release per cluster runs the node
+    collector; a second one reads every pod log and scrapes every node twice;
+  - `receivers.k8sCluster.enabled=false` — a second `k8s_cluster` sends every
+    cluster-state series (nodes, pods, workloads, quotas) to the central again:
+    counted twice under the same `clusterName`, or shown as a second cluster
+    under another one;
+  - `receivers.kubeletStats.enabled=false` — with its node collector off, the
+    edge would fall back to scraping its own node's kubelet, a node the
+    central's node collectors already scrape.
+
+  Keep the central's `clusterName` (it is the same cluster, so what apps send
+  through the edge lands under it) and give the edge its own
+  `leansignal.agentName`, so its own telemetry is not named like the central's.
+  With both receivers off the edge does not use the Kubernetes API, so
+  `rbac.create=false` is fine too. The release name may be the same as the
+  central's: the ClusterRole and ClusterRoleBinding names carry the namespace.
+
+  ```bash
+  helm upgrade --install leansignal-agent \
+    oci://ghcr.io/leansignal/charts/leansignal-agent \
+    -n team-a --create-namespace \
+    --set leansignal.mode=edge \
+    --set leansignal.centralAgentGrpcUrl="leansignal-agent-leansignal-agent.leansignal.svc:4317" \
+    --set victoria-metrics-single.enabled=false \
+    --set nodeCollector.enabled=false \
+    --set receivers.k8sCluster.enabled=false \
+    --set receivers.kubeletStats.enabled=false \
+    --set clusterName="prod-eu1" \
+    --set leansignal.agentName="prod-eu1-team-a-edge"
+  ```
+
+  The chart does not switch these off by itself: an edge in **another**
+  cluster with `nodeCollector.enabled=false` still needs its own `k8s_cluster`
+  and kubelet scrape, and the chart cannot tell the two apart.
 
 ## Config persistence & owning the config
 
@@ -578,14 +612,18 @@ always prefixes the release name, so the documented install (release
 | Resource | Name (release `leansignal-agent`) |
 |---|---|
 | Deployment + ConfigMap + Service (collector) | `leansignal-agent-leansignal-agent` |
-| DaemonSet + ConfigMap + ServiceAccount + ClusterRole/Binding (node collector) | `leansignal-agent-leansignal-agent-node` |
+| DaemonSet + ConfigMap + ServiceAccount (node collector) | `leansignal-agent-leansignal-agent-node` |
+| ClusterRole + ClusterRoleBinding (node collector) | `leansignal-leansignal-agent-leansignal-agent-node` (`<namespace>-<release>-leansignal-agent-node`) |
 | Deployment + ConfigMap + Service (local Loki) | `leansignal-agent-leansignal-agent-loki` |
 | Deployment + ConfigMap + Service (local Tempo) | `leansignal-agent-leansignal-agent-tempo` |
 | StatefulSet + Service (local VictoriaMetrics) | `leansignal-agent-victoria-metrics-single-server` |
 
-Plus a ServiceAccount, a ClusterRole/Binding for the `k8s_cluster` receiver
+Plus a ServiceAccount, a ClusterRole/Binding
+`leansignal-leansignal-agent-leansignal-agent` for the `k8s_cluster` receiver
 (and the agent's own `kubeletstats` when the node collector is off), and a
-Secret (unless you supply one). In mode `full` each node gets the directory
+Secret (unless you supply one). Cluster-scoped objects (ClusterRoles,
+ClusterRoleBindings, the OpenShift SCC) are prefixed with the namespace, so
+releases of the same name in different namespaces do not collide. In mode `full` each node gets the directory
 `/var/lib/leansignal-agent/<namespace>_<release>` for log read offsets. With
 `openshift.enabled` there is a SecurityContextConstraints
 `<namespace>-leansignal-agent-leansignal-agent-node`, with
@@ -917,6 +955,13 @@ What changes:
   OTLP/HTTP traffic to the local Tempo), so it has no endpoints for a few
   seconds during the rollout; OTLP clients retry.
 - The agent's ClusterRole no longer grants `nodes/proxy`.
+- **The agent's ClusterRole and ClusterRoleBinding are renamed** from
+  `<release>-leansignal-agent` to `<namespace>-<release>-leansignal-agent`
+  (e.g. `leansignal-leansignal-agent-leansignal-agent`), so a second release
+  of the same name in another namespace no longer fails on them. Helm creates
+  the new objects and deletes the old ones in the same upgrade. If you
+  reference the old names anywhere (a policy engine exception, an audit
+  rule, an Argo CD ignore list), update them.
 
 **Edge releases** (other clusters forwarding to a central agent) upgrade the
 same way, in either order relative to the central — they cap their batches at

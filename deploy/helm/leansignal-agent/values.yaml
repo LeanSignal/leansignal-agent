@@ -338,7 +338,9 @@ serviceAccount:
 
 rbac:
   # Create the ClusterRole/Binding needed by the k8s_cluster receiver (plus the
-  # legacy kubeletstats one, when it runs here).
+  # legacy kubeletstats one, when it runs here), named
+  # <namespace>-<release>-leansignal-agent. An edge release with both
+  # receivers off (an edge in its central's cluster) can set this false.
   create: true
 
 # Per-node collector: a DaemonSet running the same image as a forwarder on every
