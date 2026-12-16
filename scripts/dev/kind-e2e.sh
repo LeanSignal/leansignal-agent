@@ -309,6 +309,12 @@ c_vm_nodes() { # <query fn> <cluster name> <want>
   echo "$n node(s) with k8s_node_cpu_usage, want $3"
   [ "$n" -eq "$3" ]
 }
+c_ds() {
+  local want ready updated
+  read -r want ready updated <<<"$(ka -n "$NAMESPACE" get ds "$FULL-node" -o jsonpath='{.status.desiredNumberScheduled} {.status.numberReady} {.status.updatedNumberScheduled}')"
+  echo "desired=$want ready=$ready up-to-date=$updated, want $NODES"
+  [ "$want" -eq "$NODES" ] && [ "$ready" -eq "$NODES" ] && [ "$updated" -eq "$NODES" ]
+}
 c_modes() { # <cluster name> <want central> <want edge>
   local r c e
   r=$(vm_local "count by (leansignal_mode) (otelcol_process_uptime_seconds_total{k8s_cluster_name=\"$1\"})")
@@ -404,12 +410,9 @@ cmd_check() {
   if [ -z "$leak" ]; then ok "installed manifest names no leansignal.io outside comments"
   else bad "installed manifest names leansignal.io outside comments: $leak"; fi
 
-  local ds
-  ds=$(ka -n "$NAMESPACE" get ds "$FULL-node" -o jsonpath='{.status.desiredNumberScheduled} {.status.numberReady} {.status.updatedNumberScheduled}')
-  read -r want ready updated <<<"$ds"
-  if [ "$want" -eq "$NODES" ] && [ "$ready" -eq "$NODES" ] && [ "$updated" -eq "$NODES" ]; then
-    ok "node collector DaemonSet: desired=$want ready=$ready up-to-date=$updated on $NODES nodes"
-  else bad "node collector DaemonSet: desired=$want ready=$ready up-to-date=$updated, want $NODES"; fi
+  # helm --wait returns once all but maxUnavailable (1) collectors are ready,
+  # so right after an upgrade the last one may still be starting.
+  eventually 120 "node collector DaemonSet" c_ds || true
 
   local target
   target=$(ka -n "$NAMESPACE" get cm "$FULL-node" -o jsonpath='{.data.config\.yaml}' | grep -A1 '^  otlp/central:' | sed -n 's/.*endpoint: *//p' | tr -d '"')
