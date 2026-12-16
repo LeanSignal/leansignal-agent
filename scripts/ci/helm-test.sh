@@ -2,7 +2,8 @@
 # Render the Helm chart across its modes and check the output: every
 # {central, edge} x {node collector off, full, kubeletOnly} x {OpenShift off, on}
 # combination plus a few edge cases, a `helm upgrade --reuse-values` simulation
-# from the last release, and kubeconform on everything rendered.
+# from the last release, kubeconform on everything rendered and, with AGENT
+# set, `leansignal-agent validate` on every rendered collector config.
 #
 # Works on a COPY of the chart (dependency build writes charts/ and Chart.lock;
 # some checks swap values.yaml or a helper), so the repo stays untouched.
@@ -14,6 +15,9 @@
 #   OUT                output directory for the renders (default: a temp dir)
 #   REUSE_FROM         git ref of the release to simulate --reuse-values from
 #                      (default: v0.9.0; skipped if the ref is not available)
+#   AGENT              leansignal-agent binary: also run `validate` on every
+#                      rendered collector config (scripts/ci/validate-configs.sh;
+#                      needs docker; skipped if unset)
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -376,6 +380,15 @@ if command -v "$KUBECONFORM" >/dev/null 2>&1; then
   if "$KUBECONFORM" -strict -ignore-missing-schemas -summary "$OUT"/*.yaml; then ok "kubeconform"; else bad "kubeconform"; fi
 else
   echo "skip  kubeconform not installed"
+fi
+
+# ---- collector configs -----------------------------------------------------
+# Every rendered agent and node collector config through `leansignal-agent
+# validate`, in docker with no network (validate-configs.sh).
+if [ -n "${AGENT:-}" ]; then
+  if "$REPO_ROOT/scripts/ci/validate-configs.sh" "$OUT"; then ok "leansignal-agent validate"; else bad "leansignal-agent validate"; fi
+else
+  echo "skip  leansignal-agent validate: set AGENT to a leansignal-agent binary (needs docker)"
 fi
 
 echo "renders in $OUT"

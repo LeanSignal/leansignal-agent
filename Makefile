@@ -166,6 +166,10 @@ helm-template: ## Render the Helm chart with example values
 helm-test: ## Render the chart across its modes, check the output, kubeconform it
 	scripts/ci/helm-test.sh
 
+.PHONY: helm-validate
+helm-validate: compile ## helm-test, plus `leansignal-agent validate` on every rendered collector config (docker, no network)
+	AGENT="$(CURDIR)/$(BUILD_DIR)/$(BINARY)" scripts/ci/helm-test.sh
+
 .PHONY: shellcheck
 shellcheck: ## Lint install scripts (if shellcheck installed)
 	@command -v shellcheck >/dev/null 2>&1 && shellcheck scripts/install/*.sh scripts/release/*.sh scripts/ci/*.sh scripts/dev/*.sh || echo "shellcheck not installed; skipping"

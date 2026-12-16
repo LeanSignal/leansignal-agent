@@ -65,6 +65,15 @@ jobs:
         run: "$(go env GOPATH)/bin/builder --config manifest.yaml --skip-compilation"
       - name: Compile distribution
         run: cd _build && CGO_ENABLED=0 go build -trimpath -o leansignal-agent .
+      - uses: azure/setup-helm@v5
+      - name: Validate the chart's collector configs with this build
+        # helm-test.sh renders the chart across its modes; with AGENT set it
+        # also runs `leansignal-agent validate` on every rendered agent and
+        # node collector config (scripts/ci/validate-configs.sh: in docker with
+        # --network none, the tenant's domain pinned to stub.invalid, so
+        # nothing is resolved or sent). kubeconform and the --reuse-values
+        # simulation run in the helm job.
+        run: AGENT="$PWD/_build/leansignal-agent" scripts/ci/helm-test.sh
 
   helm:
     name: Helm lint + render tests
