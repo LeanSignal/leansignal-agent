@@ -113,16 +113,22 @@ LEANSIGNAL_AGENT_KEY=YOUR_AGENT_KEY ./k8s-install.sh \
 ```
 
 It requires `--agent-name`, takes `--cluster-name` (default: the agent name),
-`--node-collector-mode auto|full|kubeletOnly` and `--no-node-collector`. The
-key comes from `LEANSIGNAL_AGENT_KEY` or `--agent-key` (visible in `ps` while
-the script runs) and reaches helm in a temporary values file only you can
-read, removed on exit; `--agent-key-secret NAME` uses an existing Secret
+`--node-collector-mode auto|full|kubeletOnly`, `--no-node-collector` and
+`--no-rbac`. The key comes from `LEANSIGNAL_AGENT_KEY` or `--agent-key`
+(visible in `ps` while the script runs) and reaches helm in a temporary values
+file only you can read, removed on exit; `--agent-key-secret NAME` uses an existing Secret
 instead. The namespace (`--namespace`, default `leansignal`; not `default` or
 `kube-*`) is labelled `privileged` only when the script creates it: an
 existing namespace is never relabelled, whatever its Pod Security level. If
-you may not create the namespace the script stops and says so; if you may not
-even read it, it installs into it without `--create-namespace` and with the
-node collector in `kubeletOnly` unless you pass a mode.
+you may not create the namespace the script stops and says so. It also stops
+when `kubectl auth can-i` says you may not create ClusterRoles or
+ClusterRoleBindings: have a cluster admin grant their rules (see
+*Installing with namespace rights only* under
+[Modes and Pod Security](#modes-and-pod-security)) and run it again with
+`--no-rbac`, which sets `rbac.create=false` and
+`nodeCollector.rbac.create=false`. If you may not even read the namespace, it
+installs into it without `--create-namespace` and with the node collector in
+`kubeletOnly` unless you pass a mode.
 
 **GitOps (Argo CD, Flux) and `helm template`:** set `nodeCollector.mode`
 explicitly (`full` or `kubeletOnly`) — see [why](#modes-and-pod-security).
@@ -222,7 +228,7 @@ creates cluster-scoped objects — the ClusterRoles and ClusterRoleBindings of
 the agent and the node collector — so such an install fails in every mode,
 with `clusterroles.rbac.authorization.k8s.io "…" is forbidden`. Setting the mode
 does not help. Install with `--set rbac.create=false --set
-nodeCollector.rbac.create=false` and have a cluster admin grant the two
+nodeCollector.rbac.create=false` (`k8s-install.sh --no-rbac`) and have a cluster admin grant the two
 ServiceAccounts (`<release>-leansignal-agent` and
 `<release>-leansignal-agent-node`) the rules of the chart's ClusterRoles
 (`helm template … --show-only templates/rbac.yaml --show-only

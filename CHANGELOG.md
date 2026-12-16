@@ -85,10 +85,14 @@ All notable changes to this project are documented here. The format is based on
   them the installer labels the namespace Pod Security `privileged` **only if
   it created the namespace itself**; an existing namespace is never relabelled
   (a level set there, or a cluster-wide default, is left alone and the node
-  collector may run kubelet-only). It refuses `default` and `kube-*`, stops
-  with a clear message when it may not create the namespace, and, when it may
-  not even read it, installs without `--create-namespace` and with the node
-  collector in `kubeletOnly` (unless a mode is given).
+  collector may run kubelet-only). It refuses `default` and `kube-*`, and stops
+  with a clear message when it may not create the namespace, or may not
+  create ClusterRoles or ClusterRoleBindings (`kubectl auth can-i`).
+  `--no-rbac` installs without them (`rbac.create=false`,
+  `nodeCollector.rbac.create=false`) once a cluster admin has granted their
+  rules; when the installer may not even read the namespace, it then installs
+  without `--create-namespace` and with the node collector in `kubeletOnly`
+  (unless a mode is given).
 - `k8s-install.sh` takes the agent key from `LEANSIGNAL_AGENT_KEY` (or
   `--agent-key`) and hands it to helm in a temporary values file readable only
   by the user and removed on exit, or uses an existing Secret

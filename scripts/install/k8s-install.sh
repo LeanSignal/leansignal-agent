@@ -18,7 +18,10 @@
 # --no-node-collector turns it off. Host metrics and pod logs need Pod Security
 # "privileged": a namespace this script creates is labelled so; an existing one
 # is never relabelled. --namespace (default leansignal) may not be default or
-# kube-*. Advanced: override with --endpoint / --dataplane-endpoint, or --domain.
+# kube-*. The chart creates ClusterRoles; with rights in the namespace only, have
+# a cluster admin grant them and pass --no-rbac (docs/install-kubernetes.md,
+# "Installing with namespace rights only").
+# Advanced: override with --endpoint / --dataplane-endpoint, or --domain.
 set -euo pipefail
 
 CHART="${CHART:-oci://ghcr.io/leansignal/charts/leansignal-agent}"
@@ -28,9 +31,9 @@ VERSION="${CHART_VERSION:-}"
 AGENT_KEY="${LEANSIGNAL_AGENT_KEY:-}"; AGENT_KEY_SECRET=""; AGENT_NAME=""; TENANT=""; DOMAIN="${LEANSIGNAL_DOMAIN:-eu11.leansignal.io}"
 ENDPOINT=""; DATAPLANE_ENDPOINT=""; ENABLE_VM=1
 CENTRAL_URL="${CENTRAL_AGENT_GRPC_URL:-}"
-CLUSTER_NAME=""; NODE_COLLECTOR=1; NC_MODE=""
+CLUSTER_NAME=""; NODE_COLLECTOR=1; NC_MODE=""; NO_RBAC=0
 
-usage() { sed -n '2,21p' "$0"; }
+usage() { sed -n '2,24p' "$0"; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -48,6 +51,7 @@ while [ $# -gt 0 ]; do
     --cluster-name) CLUSTER_NAME="$2"; shift 2;;
     --no-node-collector) NODE_COLLECTOR=0; shift;;
     --node-collector-mode) NC_MODE="$2"; shift 2;;
+    --no-rbac) NO_RBAC=1; shift;;
     -h|--help) usage; exit 0;;
     *) echo "unknown option: $1" >&2; exit 1;;
   esac
@@ -71,6 +75,18 @@ case "$NC_MODE" in ""|auto|full|kubeletOnly) ;; *) echo "--node-collector-mode: 
 case "$NAMESPACE" in
   default|kube-*) echo "--namespace $NAMESPACE: use a namespace of its own (default: leansignal), not default or kube-*" >&2; exit 1;;
 esac
+
+# The chart's ClusterRoles and ClusterRoleBindings (agent and node collector)
+# need cluster-wide rights; without them helm fails half way with
+# "clusterroles ... is forbidden". Only an explicit "no" stops here.
+if [ "$NO_RBAC" -eq 0 ] && command -v kubectl >/dev/null 2>&1; then
+  for r in clusterroles clusterrolebindings; do
+    if [ "$(kubectl auth can-i create "$r.rbac.authorization.k8s.io" 2>/dev/null || true)" = no ]; then
+      echo "error: you may not create $r, which the chart creates for the agent and the node collector. Have a cluster admin grant the ServiceAccounts ${RELEASE}-leansignal-agent and ${RELEASE}-leansignal-agent-node the chart's ClusterRole rules (docs/install-kubernetes.md, \"Installing with namespace rights only\"), then run this again with --no-rbac." >&2
+      exit 1
+    fi
+  done
+fi
 
 # Host metrics and pod logs mount read-only hostPath volumes, which only the
 # Pod Security level "privileged" admits. Only a namespace this script creates
@@ -147,6 +163,7 @@ elif [ -n "$AGENT_KEY" ]; then
 fi
 [ -n "$CLUSTER_NAME" ]       && args+=(--set "clusterName=${CLUSTER_NAME}")
 [ "$NODE_COLLECTOR" -eq 0 ]  && args+=(--set "nodeCollector.enabled=false")
+[ "$NO_RBAC" -eq 1 ]         && args+=(--set "rbac.create=false" --set "nodeCollector.rbac.create=false")
 [ -n "$NC_MODE" ]            && args+=(--set "nodeCollector.mode=${NC_MODE}")
 # Pass the tenant (chart derives the control + ingest hosts), or explicit overrides.
 [ -n "$TENANT" ]             && args+=(--set "leansignal.tenant=${TENANT}" --set "leansignal.domain=${DOMAIN}")
