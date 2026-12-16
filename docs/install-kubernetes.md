@@ -55,7 +55,17 @@ You only need your tenant + agent key. The agent derives every backend host
 from the tenant (`<tenant>-grpc.<region>` and
 `<tenant>-{metrics,logs,traces}-ingest.<region>`) and resolves the tenant's
 region from LeanSignal at startup; set `leansignal.domain` (e.g.
-`eu11.leansignal.io`) to pin the region and skip that lookup.
+`eu11.leansignal.io`, the part after `<tenant>-api.` in your tenant's API
+host) to pin the region and skip that lookup. **Set it:** without it the agent
+needs LeanSignal's control center at every start — if it cannot reach it, the
+agent exits and restarts (CrashLoopBackOff) until it can, and the node
+collectors only buffer meanwhile. `k8s-install.sh` always sets it.
+
+Until the agent has its demand set from LeanSignal it forwards nothing to
+LeanSignal (fail-closed, by design): after every start, and for as long as
+LeanSignal's control plane is unreachable at that point. Its local stores keep
+everything meanwhile; what arrived before the demand set is not forwarded
+later.
 
 ```bash
 kubectl create namespace leansignal
@@ -1070,6 +1080,8 @@ To keep 0.9's behaviour instead, upgrade with `--set nodeCollector.enabled=false
 | Lines missing after a node collector restart | Checkpoints are off (`nodeCollector.logs.checkpoints.enabled=false`) | Turn them on where host paths are writable |
 | Node CPU %, pressure or the cluster filter empty in the Kubernetes integration | A hand-managed agent config lacks the chart's `k8s_cluster` settings or the cluster name | See the `config.existingConfigMap` list under [Upgrading](#upgrading-from-09x-to-010) |
 | The agent flaps between Connected and Disconnected (`superseded by a newer connection`) | Two agents use the same key — e.g. the chart installed twice | Give every release its own key |
+| The agent pod restarts at startup (CrashLoopBackOff), logging `resolve tenant "…" via …` | `leansignal.domain` is empty, so the agent asks LeanSignal's control center for the tenant's region at every start, and could not reach it | Set `leansignal.domain` (e.g. `eu11.leansignal.io`): the agent then starts without that lookup. Otherwise allow egress to the control center |
+| Nothing reaches LeanSignal; the agent logs `demand filter: no demand list yet, blocking all metrics` (and `log demand filter: no log demand yet…`, `trace demand filter: no trace demand yet…`) | The agent has no demand set yet: it has just started, or LeanSignal's control plane is unreachable. Fail-closed by design: nothing is forwarded until the demand set arrives; the local stores keep everything, and what arrived before is not forwarded later. The trace line also repeats while the demand set asks for no traces | Wait for the control stream to connect (the agent logs `Connected to backend successfully`); check egress to `<tenant>-grpc.<region>:443` |
 
 ## Uninstall
 

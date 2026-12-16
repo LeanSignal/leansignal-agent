@@ -20,8 +20,11 @@ leansignal:
   tenant: ""
   # Region domain. Leave EMPTY to have the agent resolve the tenant's region from
   # control-center at startup (GET /resolve_tenant). Set it (e.g. eu11.leansignal.io)
-  # to PIN the region and skip that lookup — recommended when you want no
-  # control-center dependency at pod start.
+  # to PIN the region and skip that lookup — recommended: without it an agent
+  # that cannot reach control-center at startup exits and restarts
+  # (CrashLoopBackOff) until it can, and the node collectors only buffer
+  # meanwhile. The region is what follows "<tenant>-api." in your tenant's
+  # API host. k8s-install.sh always sets it.
   domain: ""
   # Advanced (resolve tuning): control-center origin + resolve token. Both have
   # sensible built-in defaults (https://cc.leansignal.io + the public token).
