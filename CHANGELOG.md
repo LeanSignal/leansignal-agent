@@ -82,9 +82,13 @@ All notable changes to this project are documented here. The format is based on
   `networkPolicy.otlpFromCIDRs` (`ipBlock` ranges for edges, hosts and
   load-balancer traffic, which no pod selector matches).
 - `k8s-install.sh --no-node-collector` and `--node-collector-mode`. Without
-  them the installer labels the namespace Pod Security `privileged` **only if it
-  carries no enforce label**; a level set deliberately is left alone (the node
-  collector then runs kubelet-only).
+  them the installer labels the namespace Pod Security `privileged` **only if
+  it created the namespace itself**; an existing namespace is never relabelled
+  (a level set there, or a cluster-wide default, is left alone and the node
+  collector may run kubelet-only). It refuses `default` and `kube-*`, stops
+  with a clear message when it may not create the namespace, and, when it may
+  not even read it, installs without `--create-namespace` and with the node
+  collector in `kubeletOnly` (unless a mode is given).
 - **Helm chart: `clusterName`**, stamped as the `k8s.cluster.name` resource
   attribute (label `k8s_cluster_name`, also a Loki stream label). Empty, it
   defaults to `leansignal.agentName` (characters other than letters, digits,

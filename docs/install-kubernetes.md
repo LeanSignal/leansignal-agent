@@ -97,9 +97,13 @@ helm upgrade --install leansignal-agent \
 There is also a convenience wrapper,
 [`scripts/install/k8s-install.sh`](../scripts/install/k8s-install.sh). It
 requires `--agent-name`, takes `--cluster-name` (default: the agent name),
-`--node-collector-mode auto|full|kubeletOnly` and `--no-node-collector`, and
-labels the namespace `privileged` only when it carries no Pod Security enforce
-label yet — a level someone set deliberately is left alone.
+`--node-collector-mode auto|full|kubeletOnly` and `--no-node-collector`. The
+namespace (`--namespace`, default `leansignal`; not `default` or
+`kube-*`) is labelled `privileged` only when the script creates it: an
+existing namespace is never relabelled, whatever its Pod Security level. If
+you may not create the namespace the script stops and says so; if you may not
+even read it, it installs into it without `--create-namespace` and with the
+node collector in `kubeletOnly` unless you pass a mode.
 
 **GitOps (Argo CD, Flux) and `helm template`:** set `nodeCollector.mode`
 explicitly (`full` or `kubeletOnly`) — see [why](#modes-and-pod-security).
