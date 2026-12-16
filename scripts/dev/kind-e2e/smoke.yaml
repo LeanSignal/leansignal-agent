@@ -1,0 +1,21 @@
+# A pod that logs one numbered line every 2 s in its own namespace, so the
+# e2e has a log stream to demand ({k8s_namespace_name="e2e-smoke"}).
+apiVersion: v1
+kind: Namespace
+metadata: { name: e2e-smoke }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: smoke-logger, namespace: e2e-smoke, labels: { app: smoke-logger } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: smoke-logger } }
+  template:
+    metadata: { labels: { app: smoke-logger } }
+    spec:
+      containers:
+        - name: logger
+          image: busybox:1.37.0
+          command: ["sh", "-c", "i=0; while true; do i=$((i+1)); echo \"smoke-logger seq=$i\"; sleep 2; done"]
+          resources: { requests: { cpu: 5m, memory: 8Mi }, limits: { cpu: 50m, memory: 32Mi } }
+          securityContext: { runAsNonRoot: true, runAsUser: 65534, allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }

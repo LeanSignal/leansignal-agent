@@ -168,7 +168,7 @@ helm-test: ## Render the chart across its modes, check the output, kubeconform i
 
 .PHONY: shellcheck
 shellcheck: ## Lint install scripts (if shellcheck installed)
-	@command -v shellcheck >/dev/null 2>&1 && shellcheck scripts/install/*.sh scripts/release/*.sh scripts/ci/*.sh || echo "shellcheck not installed; skipping"
+	@command -v shellcheck >/dev/null 2>&1 && shellcheck scripts/install/*.sh scripts/release/*.sh scripts/ci/*.sh scripts/dev/*.sh || echo "shellcheck not installed; skipping"
 
 .PHONY: clean
 clean: ## Remove build artifacts

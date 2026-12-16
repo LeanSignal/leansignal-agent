@@ -1,0 +1,397 @@
+# Stubs for scripts/dev/kind-e2e.sh: a fake "LeanSignal" inside the kind
+# cluster. Nothing here talks to the internet or to *.leansignal.io.
+#
+#   central-vm / central-loki / central-tempo  what the tenant would store
+#   ingest-gw (nginx)                          the tenant ingress + lean-api forward-auth:
+#                                              Bearer <fake key> -> X-Scope-OrgID
+#   Services metrics-ingest, logs-ingest,      one per prod host, all on ingest-gw
+#            traces-ingest, cc (canary)
+#   control-stub + Service control:9090        the agent's control stream (lean-api stand-in)
+#
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ls-stubs
+  labels:
+    app.kubernetes.io/part-of: leansignal-e2e-stubs
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: fake-agent-key
+  namespace: ls-stubs
+stringData:
+  # FAKE key - never valid anywhere. The gateway accepts exactly this bearer.
+  agent-key: ls-e2e-FAKE-agent-key-0000000000000000
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: central-loki
+  namespace: ls-stubs
+data:
+  loki.yaml: |
+    # Central (tenant) Loki stub. Multi-tenant like the real one: the gateway
+    # sets X-Scope-OrgID (tenant org "e2e"), so queries need that header too.
+    auth_enabled: true
+    server:
+      http_listen_port: 3100
+      grpc_listen_port: 9096
+      grpc_server_max_recv_msg_size: 16777216
+      grpc_server_max_send_msg_size: 16777216
+      log_level: info
+    common:
+      instance_addr: 127.0.0.1
+      path_prefix: /data/loki
+      storage:
+        filesystem:
+          chunks_directory: /data/loki/chunks
+          rules_directory: /data/loki/rules
+      replication_factor: 1
+      ring:
+        kvstore:
+          store: inmemory
+    schema_config:
+      configs:
+        - from: "2026-01-01"
+          store: tsdb
+          object_store: filesystem
+          schema: v13
+          index:
+            prefix: index_
+            period: 24h
+    limits_config:
+      allow_structured_metadata: true
+      reject_old_samples: true
+      reject_old_samples_max_age: 24h
+      retention_period: 48h
+      ingestion_rate_mb: 32
+      ingestion_burst_size_mb: 64
+      per_stream_rate_limit: 16MB
+      per_stream_rate_limit_burst: 32MB
+    compactor:
+      working_directory: /data/loki/compactor
+      retention_enabled: true
+      delete_request_store: filesystem
+    analytics:
+      reporting_enabled: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: central-tempo
+  namespace: ls-stubs
+data:
+  tempo.yaml: |
+    # Central (tenant) Tempo stub. multitenancy on: org "e2e" (tenant-wide) or
+    # "e2e__<filter-id>" (per trace ingestion rule), set by the gateway.
+    multitenancy_enabled: true
+    server:
+      http_listen_port: 3200
+      grpc_listen_port: 9095
+    distributor:
+      receivers:
+        otlp:
+          protocols:
+            http:
+              endpoint: 0.0.0.0:4318
+    storage:
+      trace:
+        backend: local
+        local:
+          path: /data/tempo/blocks
+        wal:
+          path: /data/tempo/wal
+          version: v2
+          v2_encoding: none
+        block:
+          version: vParquet4
+    ingester:
+      max_block_bytes: 26214400
+      max_block_duration: 1m
+      complete_block_timeout: 5m
+      trace_idle_period: 10s
+    compactor:
+      compaction:
+        block_retention: 24h
+    usage_report:
+      reporting_enabled: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ingest-gw
+  namespace: ls-stubs
+data:
+  default.conf: |
+    # Emulates the tenant ingress (ingress-nginx) + lean-api AgentAuthHandler:
+    #   - Authorization must be "Bearer <fake key>", else 401 (lean-api answers
+    #     401 on a bad key; the agent treats 4xx as permanent and drops).
+    #   - X-Scope-OrgID is SET by the gateway, overriding the client.
+    #   - traces: X-Lean-Trace-Rule: <id> -> org e2e__<id>; none -> org e2e.
+    #     (Deviation: the real handler 401s ids that are not live rules; this
+    #     stub accepts any id - there is no rule store here.)
+    # Every request is logged as one JSON line (kubectl -n ls-stubs logs deploy/ingest-gw).
+    map $http_authorization $auth_ok {
+        default 0;
+        include /etc/nginx/fake-key.map;
+    }
+    map $http_x_lean_trace_rule $tempo_org {
+        ""      "e2e";
+        default "e2e__$http_x_lean_trace_rule";
+    }
+    log_format ingest escape=json '{"t":"$time_iso8601","signal":"$signal","host":"$host","method":"$request_method","uri":"$request_uri","status":$status,"upstream_status":"$upstream_status","auth_ok":$auth_ok,"org":"$sent_org","trace_rule":"$http_x_lean_trace_rule","req_bytes":$request_length,"content_type":"$http_content_type","content_encoding":"$http_content_encoding","user_agent":"$http_user_agent","rt":$request_time,"client":"$remote_addr"}';
+
+    server {
+        listen 8080;
+        server_name _;
+        client_max_body_size 64m;
+        access_log /dev/stdout ingest;
+        set $signal "other";
+        set $sent_org "";
+        proxy_http_version 1.1;
+        proxy_request_buffering on;
+        proxy_read_timeout 60s;
+
+        location = /healthz { access_log off; return 200 "ok\n"; }
+
+        # metrics-ingest (vmauth in prod): Prometheus remote-write.
+        location = /api/v1/write {
+            set $signal "metrics";
+            if ($auth_ok = 0) { return 401 "unauthorized\n"; }
+            set $sent_org "e2e";
+            proxy_set_header X-Scope-OrgID "e2e";
+            proxy_pass http://central-vm.ls-stubs.svc.cluster.local:8428/api/v1/write;
+        }
+        # logs-ingest: Loki native OTLP.
+        location = /otlp/v1/logs {
+            set $signal "logs";
+            if ($auth_ok = 0) { return 401 "unauthorized\n"; }
+            set $sent_org "e2e";
+            proxy_set_header X-Scope-OrgID "e2e";
+            proxy_pass http://central-loki.ls-stubs.svc.cluster.local:3100/otlp/v1/logs;
+        }
+        # traces-ingest: OTLP/HTTP traces (leansignal_trace_router -> <base>/v1/traces).
+        location = /v1/traces {
+            set $signal "traces";
+            if ($auth_ok = 0) { return 401 "unauthorized\n"; }
+            set $sent_org $tempo_org;
+            proxy_set_header X-Scope-OrgID $tempo_org;
+            proxy_pass http://central-tempo.ls-stubs.svc.cluster.local:4318/v1/traces;
+        }
+        location / {
+            set $signal "unknown-path";
+            return 404 "stub: no such ingest path\n";
+        }
+    }
+
+    # control-center canary (cc.leansignal.io stand-in). The agent is meant to
+    # run with LEANSIGNAL_DOMAIN pinned, so this should NEVER be hit; if it is,
+    # the log line shows it and the answer sends the agent to a .invalid region
+    # (NXDOMAIN), never to production.
+    server {
+        listen 8081;
+        access_log /dev/stdout ingest;
+        set $signal "cc-resolve";
+        set $sent_org "";
+        location = /healthz { access_log off; return 200 "ok\n"; }
+        location = /resolve_tenant {
+            default_type application/json;
+            return 200 '{"tenant":true,"api_url":"$arg_tenant-api.cc-canary.invalid"}';
+        }
+        location / { return 404; }
+    }
+  fake-key.map: |
+    "Bearer ls-e2e-FAKE-agent-key-0000000000000000" 1;
+---
+# ---------------- central VictoriaMetrics (metrics dataplane store) ----------
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: central-vm, namespace: ls-stubs, labels: { app: central-vm } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: central-vm } }
+  template:
+    metadata: { labels: { app: central-vm } }
+    spec:
+      containers:
+        - name: vm
+          image: victoriametrics/victoria-metrics:v1.111.0
+          args: ["-storageDataPath=/data", "-retentionPeriod=7d", "-httpListenAddr=:8428", "-search.latencyOffset=5s"]
+          ports: [{ name: http, containerPort: 8428 }]
+          readinessProbe: { httpGet: { path: /health, port: http } }
+          resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 1Gi } }
+          volumeMounts: [{ name: data, mountPath: /data }]
+      volumes: [{ name: data, emptyDir: {} }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: central-vm, namespace: ls-stubs }
+spec:
+  selector: { app: central-vm }
+  ports: [{ name: http, port: 8428, targetPort: http }]
+---
+# ---------------- central Loki (tenant logs store) ---------------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: central-loki, namespace: ls-stubs, labels: { app: central-loki } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: central-loki } }
+  template:
+    metadata: { labels: { app: central-loki } }
+    spec:
+      securityContext: { runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001 }
+      containers:
+        - name: loki
+          image: grafana/loki:3.5.12
+          args: ["-config.file=/etc/loki/loki.yaml", "-target=all"]
+          ports: [{ name: http, containerPort: 3100 }]
+          readinessProbe: { httpGet: { path: /ready, port: http }, initialDelaySeconds: 10 }
+          resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 1Gi } }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: config, mountPath: /etc/loki }
+      volumes:
+        - { name: data, emptyDir: {} }
+        - { name: config, configMap: { name: central-loki } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: central-loki, namespace: ls-stubs }
+spec:
+  selector: { app: central-loki }
+  ports: [{ name: http, port: 3100, targetPort: http }]
+---
+# ---------------- central Tempo (tenant traces store) ------------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: central-tempo, namespace: ls-stubs, labels: { app: central-tempo } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: central-tempo } }
+  template:
+    metadata: { labels: { app: central-tempo } }
+    spec:
+      securityContext: { runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001 }
+      containers:
+        - name: tempo
+          image: grafana/tempo:2.7.1
+          args: ["-config.file=/etc/tempo/tempo.yaml"]
+          ports:
+            - { name: http, containerPort: 3200 }
+            - { name: otlp-http, containerPort: 4318 }
+          readinessProbe: { httpGet: { path: /ready, port: http }, initialDelaySeconds: 10 }
+          resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 1Gi } }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: config, mountPath: /etc/tempo }
+      volumes:
+        - { name: data, emptyDir: {} }
+        - { name: config, configMap: { name: central-tempo } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: central-tempo, namespace: ls-stubs }
+spec:
+  selector: { app: central-tempo }
+  ports:
+    - { name: http, port: 3200, targetPort: http }
+    - { name: otlp-http, port: 4318, targetPort: otlp-http }
+---
+# ---------------- ingest gateway (tenant ingress + forward-auth emulation) ---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: ingest-gw, namespace: ls-stubs, labels: { app: ingest-gw } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: ingest-gw } }
+  template:
+    metadata:
+      labels: { app: ingest-gw }
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.27-alpine
+          ports:
+            - { name: ingest, containerPort: 8080 }
+            - { name: cc, containerPort: 8081 }
+          readinessProbe: { httpGet: { path: /healthz, port: ingest } }
+          resources: { requests: { cpu: 20m, memory: 32Mi }, limits: { memory: 256Mi } }
+          volumeMounts:
+            - { name: conf, mountPath: /etc/nginx/conf.d/default.conf, subPath: default.conf }
+            - { name: conf, mountPath: /etc/nginx/fake-key.map, subPath: fake-key.map }
+      volumes:
+        - { name: conf, configMap: { name: ingest-gw } }
+---
+# One Service per prod host, all on the same gateway (paths do not overlap):
+#   <tenant>-metrics-ingest.<region> -> metrics-ingest.ls-stubs.svc.cluster.local
+#   <tenant>-logs-ingest.<region>    -> logs-ingest.ls-stubs.svc.cluster.local
+#   <tenant>-traces-ingest.<region>  -> traces-ingest.ls-stubs.svc.cluster.local
+#   cc.leansignal.io                 -> cc.ls-stubs.svc.cluster.local (canary)
+apiVersion: v1
+kind: Service
+metadata: { name: metrics-ingest, namespace: ls-stubs }
+spec:
+  selector: { app: ingest-gw }
+  ports: [{ name: http, port: 80, targetPort: ingest }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: logs-ingest, namespace: ls-stubs }
+spec:
+  selector: { app: ingest-gw }
+  ports: [{ name: http, port: 80, targetPort: ingest }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: traces-ingest, namespace: ls-stubs }
+spec:
+  selector: { app: ingest-gw }
+  ports: [{ name: http, port: 80, targetPort: ingest }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: cc, namespace: ls-stubs }
+spec:
+  selector: { app: ingest-gw }
+  ports: [{ name: http, port: 80, targetPort: cc }]
+---
+# ---------------- control channel (gRPC): stand-in for lean-api ------------
+# controlstub/ (built by kind-e2e.sh): plaintext h2c gRPC on 9090, admin API on
+# 8090. The agent uses leansignal.endpoint=control.ls-stubs.svc.cluster.local:9090
+# with leansignal.insecure=true.
+apiVersion: v1
+kind: Service
+metadata: { name: control, namespace: ls-stubs }
+spec:
+  selector: { app: control-stub }
+  ports: [{ name: grpc, port: 9090, targetPort: 9090, appProtocol: kubernetes.io/h2c }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: control-stub, namespace: ls-stubs, labels: { app: control-stub } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: control-stub } }
+  template:
+    metadata: { labels: { app: control-stub } }
+    spec:
+      containers:
+        - name: stub
+          image: __CONTROL_STUB_IMAGE__
+          imagePullPolicy: Never
+          args: ["-grpc=:9090", "-admin=:8090"]
+          ports:
+            - { name: grpc, containerPort: 9090 }
+            - { name: admin, containerPort: 8090 }
+          readinessProbe: { tcpSocket: { port: 9090 }, periodSeconds: 5 }
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { cpu: 200m, memory: 128Mi } }
+          securityContext: { runAsNonRoot: true, runAsUser: 65534, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: control-admin, namespace: ls-stubs }
+spec:
+  selector: { app: control-stub }
+  ports: [{ name: admin, port: 8090, targetPort: 8090 }]

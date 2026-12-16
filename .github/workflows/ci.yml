@@ -98,4 +98,4 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y shellcheck
           # Fail only on errors; benign warnings/info (unused-var, A&&B||C) don't block.
-          shellcheck --severity=error scripts/install/*.sh scripts/release/*.sh scripts/ci/*.sh
+          shellcheck --severity=error scripts/install/*.sh scripts/release/*.sh scripts/ci/*.sh scripts/dev/*.sh
