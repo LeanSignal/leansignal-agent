@@ -437,13 +437,20 @@ nodeCollector:
   k8sAttributes:
     # Adds k8s.{deployment,statefulset,daemonset,job,cronjob}.name to pod and
     # container metrics and logs, and gives pod logs a service.name (the
-    # workload's name, else the container's).
+    # workload's name, else the container's). Needs get/list/watch on pods
+    # and namespaces (see rbac). Without that access, or without a route to
+    # the API server, the collector still runs and sends everything, only
+    # without these names (and logs "pods is forbidden" or connection errors).
     enabled: true
 
   serviceAccount:
     create: true
     name: ""
   rbac:
+    # The node collector's own ClusterRole/Binding. false: grant its
+    # ServiceAccount yourself - get on nodes/stats (kubeletStats), get/list/
+    # watch on pods and namespaces (k8sAttributes), and nodes/pods or
+    # nodes/proxy for kubeletStats.volumes.
     create: true
     # Grant nodes/proxy - only for kubeletStats.volumes on Kubernetes < 1.33.
     # nodes/proxy also allows exec into any container on the node, and GKE

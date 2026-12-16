@@ -112,7 +112,9 @@ for mode in central edge; do
         hasnt "$n" rbac.yaml "nodes/stats" "agent ClusterRole without nodes/stats"
         has "$n" node-collector-configmap.yaml "endpoint: \"$FULL.$NS.svc:4317\"" "node collector sends to this release's Service"
         has "$n" node-collector-configmap.yaml "level: normal" "node self-metrics at level normal"
-        has "$n" node-collector-configmap.yaml "wait_for_metadata: true" "k8sattributes waits for the pod cache"
+        # Waiting never times out on v0.141: no API server, no healthy pod.
+        has "$n" node-collector-configmap.yaml "wait_for_metadata: false" "k8sattributes does not block startup"
+        hasnt "$n" node-collector-configmap.yaml "wait_for_metadata: true" "k8sattributes never waits for the pod cache"
         has "$n" node-collector-daemonset.yaml 'value: "lsa/$(K8S_NODE_NAME)"' "node agent name <cluster>/<node>"
         for s in LEANSIGNAL_AGENT_KEY secretKeyRef "privileged:" hostNetwork hostPID; do
           hasnt "$n" node-collector-daemonset.yaml "$s" "DaemonSet without $s"

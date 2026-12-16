@@ -17,7 +17,11 @@ All notable changes to this project are documented here. The format is based on
   usage comes from `kubeletstats`), container logs from `/var/log/pods`
   (`filelog` + the container parser, read offsets kept on the node in
   `/var/lib/leansignal-agent/<namespace>_<release>`), and `k8sattributes`
-  (workload names; pod logs get the workload as `service.name`). It forwards
+  (workload names; pod logs get the workload as `service.name`; it does not
+  hold startup for the pod cache, so a node collector that cannot reach the
+  API server or may not watch pods still sends everything, only without the
+  workload names — with `nodeCollector.rbac.create=false`, grant its
+  ServiceAccount get/list/watch on pods and namespaces). It forwards
   OTLP to the release's agent Service and **opens no control channel and needs
   no agent key** — it does not count as an agent. Each node collector is
   `leansignal_agent_name="<cluster>/<node>"`, `host_name=<node>`,

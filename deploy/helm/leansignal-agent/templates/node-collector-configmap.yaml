@@ -112,11 +112,15 @@ data:
         filter:
           # Watch this node's pods only.
           node_from_env_var: K8S_NODE_NAME
-        # Hold startup until the pod cache is synced: otherwise the first
-        # lines after every restart lack the workload names, and service.name
-        # (below) flips to the container name - new Loki streams for a while.
-        wait_for_metadata: true
-        wait_for_metadata_timeout: 30s
+        # Never hold startup for the pod cache: in contrib v0.141 the
+        # wait_for_metadata timeout does not fire, so with the API server
+        # unreachable or pods/namespaces RBAC denied the collector never got
+        # healthy and the liveness probe restarted it in a loop - the node lost
+        # its logs and kubelet/host metrics, not just the workload names. The
+        # price: lines read in the seconds before the cache syncs after a
+        # restart carry no workload names, and pod logs get the container's
+        # name as service.name (a short-lived extra Loki stream).
+        wait_for_metadata: false
         pod_association:
           - sources: [{ from: resource_attribute, name: k8s.pod.uid }]
           - sources: [{ from: resource_attribute, name: k8s.pod.ip }]
