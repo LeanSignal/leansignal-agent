@@ -98,10 +98,12 @@ All notable changes to this project are documented here. The format is based on
   attribute (label `k8s_cluster_name`, also a Loki stream label). Empty, it
   defaults to `leansignal.agentName` (characters other than letters, digits,
   `.`, `_`, `-` become `-`), else the release name — it is never empty. A
-  central agent stamps it **only on what it produces itself** (`k8s_cluster`,
-  its own telemetry, the local-store scrapes, apps sending OTLP straight to
-  it): data forwarded by edge agents keeps its own cluster name, or none for
-  hosts, instead of being relabelled with the central's. An edge release stamps
+  central agent stamps it on what it produces itself (`k8s_cluster`, its own
+  telemetry, the local-store scrapes) and on OTLP that arrives without a
+  cluster name from senders that are not LeanSignal agents (apps, plain
+  OpenTelemetry Collectors, even outside the cluster): data forwarded by edge
+  agents keeps its own cluster name, or none for hosts, instead of being
+  relabelled with the central's. An edge release stamps
   it on everything it forwards (it only receives from its own cluster).
   `k8s-install.sh --cluster-name`; names must be up to 63 letters, digits,
   `.`, `_` or `-`.

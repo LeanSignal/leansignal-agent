@@ -423,8 +423,10 @@ for it. The wrapper equivalent is
   the central agent. Every node keeps its own identity labels (the edge inserts,
   never overwrites).
 - Give each cluster its **own `clusterName`**: the central keeps each cluster's
-  name on its data and stamps its own only on what it produces itself. Left
-  empty, it is the release name — usually the same as the central's, which
+  name on its data. Its own name goes on what it produces itself and on OTLP
+  that arrives without a cluster name from senders that are not LeanSignal
+  agents — apps, and plain OpenTelemetry Collectors even outside the cluster,
+  which then appear under the central's cluster name. Left empty, it is the release name — usually the same as the central's, which
   merges both clusters in the Kubernetes integration (the install notes warn).
 - **Bandwidth:** every pod log line of the edge cluster crosses the network to
   the central. Trim it with `nodeCollector.logs.excludeNamespaces`, or set

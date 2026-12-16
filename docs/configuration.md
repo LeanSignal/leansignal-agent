@@ -70,7 +70,7 @@ different hosts stay distinct in the shared central store:
 | `host_name` | the `resourcedetection` processor (`host.name`). Helm: the cluster name on the agent pod, the node name on node collectors |
 | `os_type` | the `resourcedetection` processor (`os.type`) |
 | `leansignal_mode` | `central` or `edge` (the `resource` processor); Helm node collectors are `edge` |
-| `k8s_cluster_name` | Helm only: `clusterName` (`k8s.cluster.name`), on what the cluster produces itself — never on data a central receives from other clusters or hosts |
+| `k8s_cluster_name` | Helm only: `clusterName` (`k8s.cluster.name`). A central stamps it on what it produces itself and on OTLP that arrives without a cluster name from senders that are not LeanSignal agents — apps and plain OpenTelemetry Collectors, even outside the cluster. Data from edge agents keeps the edge's name, or none for hosts |
 
 The labels are produced by promoting resource attributes with
 `resource_to_telemetry_conversion` on the remote-write exporters. Self-telemetry
