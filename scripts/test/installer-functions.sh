@@ -126,6 +126,54 @@ set_remote_config_write "$work/other.yaml" true
 check "other block: inserted" "$(sed -n 3p "$work/other.yaml")" "    remote_config_write: true"
 check "other block: untouched" "$(sed -n 6p "$work/other.yaml")" "    remote_config_write: true"
 
+# --- config dir entries: no links ---------------------------------------------
+# With remote config write on, the service user can create entries in the
+# config dir; install.sh, as root, must not write or re-own through a link it
+# left there.
+awk '/^plain_conf_file\(\) \{/, /^}$/' "$INSTALL/install.sh" > "$work/plain.fn"
+[ -s "$work/plain.fn" ] || { echo "FAIL: plain_conf_file not found in install.sh"; exit 1; }
+# shellcheck source=/dev/null
+. "$work/plain.fn"
+plain() { if plain_conf_file "$1"; then echo ok; else echo refused; fi; }
+d="$work/confdir"
+mkdir -p "$d/a-dir"
+echo x > "$d/regular"
+echo x > "$d/target"
+ln -s "$d/target" "$d/symlink"
+ln -s "$d/nowhere" "$d/dangling"
+echo x > "$d/linked"
+ln "$d/linked" "$d/hardlink"
+mkfifo "$d/fifo"
+check "plain: absent" "$(plain "$d/absent")" "ok"
+check "plain: regular file" "$(plain "$d/regular")" "ok"
+check "plain: symlink to a file" "$(plain "$d/symlink")" "refused"
+check "plain: dangling symlink" "$(plain "$d/dangling")" "refused"
+check "plain: hard link" "$(plain "$d/hardlink")" "refused"
+check "plain: directory" "$(plain "$d/a-dir")" "refused"
+check "plain: fifo" "$(plain "$d/fifo")" "refused"
+
+# Every file install.sh writes in the config dir is one it checks first, and
+# the config dir is closed to the service user before the check.
+conf_files="$(sed -n 's/^CONF_FILES="\(.*\)"$/\1/p' "$INSTALL/install.sh") agent.env"
+# shellcheck disable=SC2016 # a literal "$CONF_DIR" in the pattern
+written="$(grep -o '> "\$CONF_DIR/[^"]*"' "$INSTALL/install.sh" | sed 's|.*/||; s|"$||' | sort -u)"
+unchecked=""
+for f in $written; do
+  case " $conf_files " in *" $f "*) ;; *) unchecked="$unchecked $f";; esac
+done
+check "install.sh: every file written in the config dir is checked" "${unchecked:-none}" "none"
+line_of() { grep -n -m1 -F -e "$1" "$INSTALL/install.sh" | cut -d: -f1 || true; }
+# shellcheck disable=SC2016 # a literal "$CONF_DIR" in the pattern
+lock="$(line_of 'chmod go-w "$CONF_DIR"')"
+# shellcheck disable=SC2016 # a literal "$CONF_DIR" in the pattern
+checked="$(line_of 'plain_conf_file "$CONF_DIR/$f"')"
+# shellcheck disable=SC2016 # a literal "$CONF_DIR" in the pattern
+first_write="$(grep -n -m1 '> "\$CONF_DIR/' "$INSTALL/install.sh" | cut -d: -f1 || true)"
+check "install.sh: config dir locked before the check" "$([ -n "$lock" ] && [ -n "$checked" ] && [ "$lock" -lt "$checked" ] && echo yes)" "yes"
+check "install.sh: config dir checked before the first write" "$([ -n "$checked" ] && [ -n "$first_write" ] && [ "$checked" -lt "$first_write" ] && echo yes)" "yes"
+# shellcheck disable=SC2016 # a literal "$CONF_DIR" in the pattern
+check "install.sh: re-owns only the checked files" "$(grep -c '^  for f in \$CONF_FILES; do$' "$INSTALL/install.sh")" "1"
+
 # --- systemd units -------------------------------------------------------------
 for unit in leansignal-agent leansignal-victoria-metrics leansignal-loki leansignal-tempo; do
   f="$INSTALL/service-templates/${unit}.service"

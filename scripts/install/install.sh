@@ -69,6 +69,18 @@ info() { printf '\033[0;36m[leansignal]\033[0m %s\n' "$*"; }
 warn() { printf '\033[0;33m[leansignal] WARNING:\033[0m %s\n' "$*" >&2; }
 err()  { printf '\033[0;31m[leansignal] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
+# plain_conf_file PATH — succeed when PATH does not exist or is a regular file
+# with one link; fail for a symlink (dangling too), a hard link, a directory or
+# another special file. As root this script writes, chowns and chmods files in
+# the config dir, and each of those follows a link to its target.
+# (keep identical in install.sh and upgrade.sh)
+plain_conf_file() {
+  if [ -L "$1" ]; then return 1; fi
+  if [ ! -e "$1" ]; then return 0; fi
+  [ -f "$1" ] || return 1
+  [ -z "$(find "$1" -maxdepth 0 -links +1)" ]
+}
+
 usage() {
   cat <<'EOF'
 Usage: install.sh --agent-key KEY --agent-name NAME --tenant NAME [options]
@@ -255,6 +267,19 @@ fi
 
 # --- install binaries & config ----------------------------------------------
 install -d "$CONF_DIR" "$DATA_DIR/vm"
+# With remote config write on, an earlier run left $CONF_DIR writable by the
+# $SVC_USER group, so anything running as that user can have put a symlink or
+# hard link at a name this script writes or re-owns, turning the root write,
+# chown or chmod below into one on any file of the host. Take write access
+# back from everyone but root for this run (the ownership step re-opens it when
+# remote config write stays on): no new entry can appear from here on, so a
+# check of what is there now holds until the end of the run.
+chmod go-w "$CONF_DIR"
+# Every file in $CONF_DIR this script writes, chowns or chmods (agent.env too).
+CONF_FILES="config.yaml config.yaml.new config.yaml.bak loki.yaml loki.yaml.new tempo.yaml tempo.yaml.new"
+for f in $CONF_FILES agent.env; do
+  plain_conf_file "$CONF_DIR/$f" || err "$CONF_DIR/$f is a symbolic link, a hard link or not a regular file. The installer does not write or re-own files in $CONF_DIR through links; replace it with a regular file (or remove it) and re-run."
+done
 install -m 0755 "$tmp/bin/leansignal-agent" "$BIN_DIR/leansignal-agent"
 info "installed $BIN_DIR/leansignal-agent"
 
@@ -465,6 +490,9 @@ if [ "$INSTALL_TEMPO" -eq 1 ]; then
 fi
 
 # env file (used directly by systemd; substituted into the plist on macOS)
+# Written to a new file: one the service user created while $CONF_DIR was
+# writable to it could still be open for writing.
+rm -f "$CONF_DIR/agent.env"
 umask 077
 if [ "$MODE" = edge ]; then
   cat > "$CONF_DIR/agent.env" <<EOF
@@ -576,7 +604,8 @@ if [ "$PLATFORM" = linux ]; then
 
   chown root:"$SVC_USER" "$CONF_DIR"
   if [ "$REMOTE_WRITE" -eq 1 ]; then chmod 0770 "$CONF_DIR"; else chmod 0750 "$CONF_DIR"; fi
-  for f in config.yaml config.yaml.new config.yaml.bak loki.yaml loki.yaml.new tempo.yaml tempo.yaml.new; do
+  # Only regular files with one link get here (checked at the start of the run).
+  for f in $CONF_FILES; do
     [ -f "$CONF_DIR/$f" ] || continue
     chown root:"$SVC_USER" "$CONF_DIR/$f"
     chmod 0640 "$CONF_DIR/$f"
