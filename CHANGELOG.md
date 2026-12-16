@@ -116,6 +116,11 @@ All notable changes to this project are documented here. The format is based on
   two are equivalent).
 
 ### Fixed
+- **Release archives contain `config/agent-config.example.yaml` and
+  `config/agent-config.edge.yaml` again.** Both were mapped to `dst: config`,
+  which GoReleaser reads as a file name: the archives had one file called
+  `config` (the example config) and no edge template. `install.sh` and
+  `upgrade.sh` were not affected (they use the bundle, or only the binary).
 - **Node collectors and edge agents no longer drop data when the central agent
   is away for more than 5 minutes.** Their `otlp/central` exporter gave up on a
   request after the default 5 min of retries, so the batches in flight when the
