@@ -12,8 +12,8 @@ All notable changes to this project are documented here. The format is based on
   collected host metrics or container logs. The chart now also runs the same
   image as a DaemonSet (`<release>-leansignal-agent-node`) on every Linux node:
   `kubeletstats` (via `status.hostIP`), `hostmetrics` (cpu, load, memory,
-  paging, disk, processes — from the host's `/proc` and `/sys`, mounted
-  read-only; the host root filesystem is never mounted, so node filesystem
+  paging, disk, processes — from the host's `/proc`, mounted read-only;
+  neither the host's `/sys` nor its root filesystem is mounted, so node filesystem
   usage comes from `kubeletstats`), container logs from `/var/log/pods`
   (`filelog` + the container parser, read offsets kept on the node in
   `/var/lib/leansignal-agent/<namespace>_<release>`), and `k8sattributes`
@@ -32,10 +32,17 @@ All notable changes to this project are documented here. The format is based on
   mounts the read-only hostPath volumes and runs as uid 0 (container log files
   are `0640 root:root`) with every capability dropped, no privilege escalation,
   a read-only root filesystem and seccomp `RuntimeDefault` — the namespace must
-  allow Pod Security `privileged`. Root without capabilities still reads any
-  root-owned file under what is mounted, which is why only `/proc`, `/sys` and
-  `/var/log/pods` (plus the offsets directory) are, and never the host root
-  filesystem with the kubelet's credentials and other pods' Secrets. `kubeletOnly` collects `kubeletstats` only,
+  allow Pod Security `privileged`. Root without capabilities keeps the rights
+  of the owner of root-owned files — read, and write on a writable mount —
+  which is why only `/proc` and `/var/log/pods` are mounted, read-only (plus
+  the offsets directory, read-write), and never the host's `/sys` or root
+  filesystem with the kubelet's credentials and other pods' Secrets. On
+  Kubernetes 1.31+ those mounts also get `recursiveReadOnly: IfPossible`, so
+  filesystems mounted below them (e.g. `/proc/sys/fs/binfmt_misc`) are
+  read-only too where the runtime supports it (containerd 2.0+, CRI-O 1.30+,
+  Linux 5.12+); elsewhere they stay writable for the node collector (the
+  docs state this residual risk; a non-root node collector is a follow-up).
+  `kubeletOnly` collects `kubeletstats` only,
   with no hostPath at all, as uid 65532: it passes the `restricted` level.
   `auto` reads the release namespace's `pod-security.kubernetes.io/enforce`
   label (Helm `lookup`) and picks `kubeletOnly` for `baseline`/`restricted`,

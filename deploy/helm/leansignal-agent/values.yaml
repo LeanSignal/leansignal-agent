@@ -343,7 +343,7 @@ rbac:
 
 # Per-node collector: a DaemonSet running the same image as a forwarder on every
 # Linux node. It scrapes the node's kubelet (kubeletstats: node, pod and
-# container CPU/memory/network/filesystem), reads host /proc and /sys
+# container CPU/memory/network/filesystem), reads the host's /proc
 # (hostmetrics) and tails container logs (/var/log/pods), adds workload names
 # (k8sattributes) and forwards everything over OTLP to this release's agent
 # Service. It opens NO control channel, needs NO agent key or tenant and does
@@ -357,13 +357,18 @@ nodeCollector:
   enabled: true
 
   # What the collector may touch on the node:
-  #   full        - kubeletstats + host metrics (/proc, /sys read-only) + pod
-  #                 logs (/var/log/pods read-only, read offsets kept in a
-  #                 hostPath directory). hostPath volumes need the namespace to
-  #                 allow Pod Security level "privileged"; the pod runs as uid
-  #                 0 to read the root-owned 0640 log files, with every
-  #                 capability dropped, no privilege escalation and a
-  #                 read-only root filesystem.
+  #   full        - kubeletstats + host metrics (the host's /proc, read-only)
+  #                 + pod logs (/var/log/pods read-only, read offsets kept in a
+  #                 hostPath directory). The read-only mounts are recursive
+  #                 (recursiveReadOnly: IfPossible) on Kubernetes >= 1.31 where
+  #                 the runtime supports it (containerd >= 2.0, CRI-O >= 1.30,
+  #                 kernel >= 5.12); elsewhere filesystems mounted below them
+  #                 stay writable. hostPath volumes need the namespace to allow
+  #                 Pod Security level "privileged". The pod runs as uid 0 to
+  #                 read the root-owned 0640 log files, with every capability
+  #                 dropped, no privilege escalation and a read-only root
+  #                 filesystem: it has the rights of the owner of root-owned
+  #                 files, which on a writable mount include writing them.
   #   kubeletOnly - kubeletstats only: no hostPath at all, uid 65532, admitted
   #                 by the "restricted" Pod Security level.
   #   auto        - full, unless the release namespace's
@@ -401,11 +406,11 @@ nodeCollector:
       enabled: false
 
   # Host CPU, load, memory, paging, disk I/O and process counts, read from the
-  # host's /proc and /sys (mode full only). The host root filesystem is never
-  # mounted, so there is no filesystem scraper: node filesystem usage comes from
-  # kubeletstats (k8s_node_filesystem_*). No network scraper either - without
-  # hostNetwork it would see the pod's own interfaces; node network traffic
-  # comes from kubeletstats (k8s_node_network_*).
+  # host's /proc (mode full only). Neither the host's /sys nor its root
+  # filesystem is mounted, so there is no filesystem scraper: node filesystem
+  # usage comes from kubeletstats (k8s_node_filesystem_*). No network scraper
+  # either - without hostNetwork it would see the pod's own interfaces; node
+  # network traffic comes from kubeletstats (k8s_node_network_*).
   hostMetrics:
     enabled: true
     collectionInterval: 30s

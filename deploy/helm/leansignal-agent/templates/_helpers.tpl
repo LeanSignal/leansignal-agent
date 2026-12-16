@@ -443,11 +443,28 @@ app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- printf "%s-%s" .Release.Namespace (include "leansignal-agent.nodeCollector.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
+{{/* recursiveReadOnly on the node collector's read-only hostPath mounts:
+     plain readOnly leaves filesystems mounted BELOW the host path (e.g.
+     /proc/sys/fs/binfmt_misc) writable. The field exists from Kubernetes 1.30
+     (alpha, gate off) and is on by default from 1.31 (beta; GA in 1.33), so
+     it is rendered from 1.31. IfPossible falls back to a plain read-only
+     mount where the runtime or kernel cannot do it (containerd < 2.0, CRI-O <
+     1.30, kernel < 5.12); a kubelet older than 1.30 ignores it. */}}
+{{- define "leansignal-agent.nodeCollector.recursiveReadOnly" -}}
+{{- if semverCompare ">=1.31-0" .Capabilities.KubeVersion.Version -}}true{{- end -}}
+{{- end -}}
+
 {{/* Automatic pod security context, by mode. full + pod logs: uid 0, because
-     container log files are 0640 root:root (containerd and CRI-O) - with every
-     capability dropped (container securityContext) root reads them as their
-     owner and nothing more. Otherwise uid 65532 (the image's nonroot user),
-     which the "restricted" Pod Security level admits. */}}
+     container log files are 0640 root:root (containerd and CRI-O). With every
+     capability dropped (container securityContext) root has only the rights
+     of a file's owner: it reads the root-owned log files, but it could also
+     write any root-owned file on a writable mount - hence read-only host
+     mounts (recursive where supported), no host /sys and never the host root
+     filesystem. A non-root uid would also need the checkpoint directory
+     (created by the kubelet as root) chowned by a root init container, and
+     CRI-O nodes with 0600 log files would still need root. Otherwise uid
+     65532 (the image's nonroot user), which the "restricted" Pod Security
+     level admits. */}}
 {{- define "leansignal-agent.nodeCollector.podSecurityContext" -}}
 {{- $nc := include "leansignal-agent.nodeCollector.values" . | fromYaml -}}
 {{- if $nc.podSecurityContext -}}

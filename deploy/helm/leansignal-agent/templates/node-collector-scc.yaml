@@ -1,6 +1,6 @@
 {{- if and (include "leansignal-agent.nodeCollector.enabled" .) (include "leansignal-agent.openshift" .) (include "leansignal-agent.nodeCollector.needsHostPath" .) }}
 # Lets the node collector's ServiceAccount (via its ClusterRole's `use` rule)
-# mount read-only hostPath volumes as any uid with SELinux type spc_t - and
+# mount hostPath volumes as any uid with SELinux type spc_t - and
 # nothing else: not privileged, no host namespaces, no capabilities. Modelled
 # on Red Hat's documented SCC for log-collector DaemonSets.
 apiVersion: security.openshift.io/v1

@@ -114,12 +114,12 @@ which cannot run DaemonSets, are skipped). Each pod collects its node:
 | Source | What | Needs |
 |---|---|---|
 | `kubeletstats` | node, pod and container CPU, memory, network and filesystem | the kubelet on `status.hostIP:10250` (RBAC `nodes/stats`) |
-| `hostmetrics` | host CPU, load, memory, paging, disk I/O, process counts | the host's `/proc` and `/sys`, read-only |
+| `hostmetrics` | host CPU, load, memory, paging, disk I/O, process counts | the host's `/proc`, read-only |
 | `filelog` | every container's logs (`/var/log/pods`), with workload labels | `/var/log/pods`, read-only, and a directory for read offsets |
 | `k8sattributes` | `k8s_deployment_name` & co. on pod metrics and logs; pod logs get the workload as `service_name` | RBAC to watch the node's pods |
 
-There is no host filesystem or network scraper: the host root filesystem is
-never mounted, and the pod has its own network namespace. Node filesystem and
+There is no host filesystem or network scraper: neither the host root
+filesystem nor `/sys` is mounted, and the pod has its own network namespace. Node filesystem and
 network come from the kubelet (`k8s_node_filesystem_*`, `k8s_node_network_*`).
 
 It forwards everything over OTLP to the agent's Service and **has no control
@@ -145,17 +145,36 @@ container's). Only the streams you demand leave the cluster.
 
 | `nodeCollector.mode` | Collects | Pod |
 |---|---|---|
-| `full` | kubelet + host metrics + pod logs | read-only hostPath `/proc`, `/sys`, `/var/log/pods` (+ the offsets directory); uid 0, every capability dropped, no privilege escalation, read-only root filesystem, seccomp `RuntimeDefault`. Needs Pod Security **`privileged`**. |
+| `full` | kubelet + host metrics + pod logs | read-only hostPath `/proc` and `/var/log/pods` (recursively read-only where supported, see below) + the offsets directory read-write; uid 0, every capability dropped, no privilege escalation, read-only root filesystem, seccomp `RuntimeDefault`. Needs Pod Security **`privileged`**. |
 | `kubeletOnly` | kubelet metrics only | no hostPath at all; uid 65532. Admitted by **`restricted`**. |
 | `auto` (default) | `full`, unless the namespace enforces `baseline`/`restricted`: then `kubeletOnly` | as the mode it picks |
 
 hostPath volumes are only admitted at the `privileged` level, whatever they
-mount. Container log files are `0640 root:root`, hence uid 0 — with no
-capabilities, root can read files it owns and nothing more, which is also why
-only those paths are mounted and never the host root filesystem (the kubelet's
-credentials, other pods' Secrets). The agent's own pods keep satisfying
-`restricted` either way. Turning off both `hostMetrics` and `logs` in mode
-`full` also leaves no hostPath, and the pod runs as uid 65532.
+mount. Container log files are `0640 root:root`, hence uid 0. With every
+capability dropped, root keeps the rights of the **owner** of root-owned
+files: it can read the log files, and it could also write any root-owned file
+on a writable mount. That is why only `/proc` and `/var/log/pods` are mounted,
+read-only, and never the host's `/sys` or root filesystem (the kubelet's
+credentials, other pods' Secrets).
+
+A plain read-only mount does not cover filesystems mounted **below** it (on
+`/proc`, for example `/proc/sys/fs/binfmt_misc`). On Kubernetes 1.31 and later
+the chart therefore sets `recursiveReadOnly: IfPossible` on those mounts (the
+field is on by default from 1.31, GA in 1.33; it is rendered from the
+cluster version Helm sees, `--kube-version` for offline renders). It takes
+effect where the node supports it — containerd 2.0+ or CRI-O 1.30+ with
+runc 1.1+/crun 1.8.6+, and Linux 5.12+ — and silently falls back to a plain
+read-only mount elsewhere. **Residual risk** on older clusters, runtimes or
+kernels: a compromised node collector (it parses every pod's log lines) runs
+as root and could write to filesystems mounted below the host's `/proc`. A
+non-root node collector is a planned follow-up: it needs a root init container
+to hand it the checkpoint directory (the kubelet creates it as root) and
+group-read on the log files, which CRI-O nodes with `0600` log files do not
+give. Until then, use `kubeletOnly` where that risk is not acceptable.
+
+The agent's own pods keep satisfying `restricted` either way. Turning off both
+`hostMetrics` and `logs` in mode `full` also leaves no hostPath, and the pod
+runs as uid 65532.
 
 `auto` reads the release namespace's `pod-security.kubernetes.io/enforce`
 label at install/upgrade time (Helm `lookup`, which needs `get` on namespaces),
@@ -220,7 +239,7 @@ not editable from the LeanSignal app.
 |---|---|---|---|
 | Runs as | uid 65532 | uid 0, no capabilities | uid 65532 |
 | Pod Security | fits `restricted` | needs `privileged` | fits `restricted` |
-| Host paths | none | `/proc`, `/sys`, `/var/log/pods` read-only; the offsets directory read-write | none |
+| Host paths | none | `/proc`, `/var/log/pods` read-only (recursively on 1.31+ where the runtime supports it); the offsets directory read-write | none |
 | Kubernetes API | get/list/watch of cluster objects for `k8s_cluster` | `nodes/stats` get; pods and namespaces get/list/watch (it watches its own node's pods) | the same |
 | Agent key | yes — the only pod that has it | no | no |
 | Network | out to LeanSignal on 443; serves OTLP and Loki push in-cluster | its node's kubelet on 10250 and the agent's Service on 4317 | the same |

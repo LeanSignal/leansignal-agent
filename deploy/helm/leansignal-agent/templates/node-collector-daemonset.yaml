@@ -8,6 +8,7 @@
 {{- $hostMetrics := include "leansignal-agent.nodeCollector.hostMetricsOn" . }}
 {{- $podLogs := include "leansignal-agent.nodeCollector.logsOn" . }}
 {{- $ckpt := and $podLogs $nc.logs.checkpoints.enabled }}
+{{- $rro := include "leansignal-agent.nodeCollector.recursiveReadOnly" . }}
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -46,7 +47,11 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       # No hostNetwork, hostPID or privileged: the only host access is the
-      # read-only hostPath volumes below (none in mode kubeletOnly).
+      # hostPath volumes below (none in mode kubeletOnly) - the host's /proc
+      # and pod logs read-only, recursively where the cluster supports it,
+      # and the checkpoint directory read-write. The host's /sys is not
+      # mounted: hostmetrics needs only /proc, and a non-recursive read-only
+      # /sys left the cgroup filesystem below it writable for uid 0.
       securityContext:
         {{- include "leansignal-agent.nodeCollector.podSecurityContext" . | nindent 8 }}
       terminationGracePeriodSeconds: 30
@@ -105,18 +110,24 @@ spec:
             - name: hostproc
               mountPath: /hostfs/proc
               readOnly: true
-            - name: hostsys
-              mountPath: /hostfs/sys
-              readOnly: true
+              {{- if $rro }}
+              recursiveReadOnly: IfPossible
+              {{- end }}
             {{- end }}
             {{- if $podLogs }}
             - name: varlogpods
               mountPath: /var/log/pods
               readOnly: true
+              {{- if $rro }}
+              recursiveReadOnly: IfPossible
+              {{- end }}
             {{- if $nc.logs.dockerContainers }}
             - name: dockercontainers
               mountPath: /var/lib/docker/containers
               readOnly: true
+              {{- if $rro }}
+              recursiveReadOnly: IfPossible
+              {{- end }}
             {{- end }}
             {{- end }}
             {{- if $ckpt }}
@@ -134,10 +145,6 @@ spec:
         - name: hostproc
           hostPath:
             path: /proc
-            type: Directory
-        - name: hostsys
-          hostPath:
-            path: /sys
             type: Directory
         {{- end }}
         {{- if $podLogs }}

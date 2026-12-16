@@ -127,6 +127,11 @@ for mode in central edge; do
           has "$n" node-collector-daemonset.yaml "runAsUser: 0" "full: uid 0 (pod log files are root 0640)"
           has "$n" node-collector-daemonset.yaml "path: /var/log/pods" "full: pod logs mounted"
           has "$n" node-collector-daemonset.yaml "path: /proc" "full: host /proc mounted"
+          # Host /sys left cgroupfs & co. writable for uid 0; hostmetrics needs only /proc.
+          hasnt "$n" node-collector-daemonset.yaml "path: /sys" "full: host /sys not mounted"
+          hasnt "$n" node-collector-daemonset.yaml "/hostfs/sys" "full: nothing at /hostfs/sys"
+          # helm's built-in Kubernetes version is >= 1.31.
+          has "$n" node-collector-daemonset.yaml "recursiveReadOnly: IfPossible" "full: host mounts recursively read-only"
           has "$n" node-collector-configmap.yaml "filelog/pods:" "full: pod logs collected"
           has "$n" node-collector-configmap.yaml "/var/log/pods/kube-system_*/*/*.log" "full: kube-system excluded"
           has "$n" node-collector-configmap.yaml "/var/log/pods/${NS}_$FULL-node-*/agent/*.log" "full: own pods excluded"
@@ -134,6 +139,7 @@ for mode in central edge; do
           hasnt "$n" node-collector-configmap.yaml "filesystem:" "full: no filesystem scraper (no host rootfs)"
         else
           hasnt "$n" node-collector-daemonset.yaml "hostPath" "kubeletOnly: no hostPath"
+          hasnt "$n" node-collector-daemonset.yaml "recursiveReadOnly" "kubeletOnly: no recursiveReadOnly"
           has "$n" node-collector-daemonset.yaml "runAsNonRoot: true" "kubeletOnly: non-root"
           hasnt "$n" node-collector-configmap.yaml "filelog" "kubeletOnly: no pod logs"
           hasnt "$n" node-collector-configmap.yaml "hostmetrics" "kubeletOnly: no host metrics"
@@ -202,6 +208,22 @@ render os-nohostpath "${CENTRAL[@]}" --set openshift.enabled=true --set nodeColl
 missing os-nohostpath node-collector-scc.yaml
 hasnt os-nohostpath node-collector-daemonset.yaml "hostPath" "OpenShift, nothing on the host: no hostPath"
 hasnt os-nohostpath node-collector-daemonset.yaml "seLinuxOptions" "OpenShift without the SCC: no SELinux type"
+
+# recursiveReadOnly: on by default from Kubernetes 1.31 (alpha, gate off, in
+# 1.30). On every read-only host mount from 1.31, on none before.
+rro() { grep -c "recursiveReadOnly: IfPossible" "$(t "$1" node-collector-daemonset.yaml)" || true; }
+for kv in 1.31.0 1.31.4-eks-1234567 1.35.0; do
+  render "rro-$kv" "${CENTRAL[@]}" --set nodeCollector.mode=full --set nodeCollector.logs.dockerContainers=true --kube-version "$kv"
+  c=$(rro "rro-$kv")
+  if [ "$c" = 3 ]; then ok "rro-$kv: /proc, /var/log/pods and docker containers recursively read-only"; else bad "rro-$kv: recursiveReadOnly on $c of 3 host mounts"; fi
+  hasnt "rro-$kv" node-collector-daemonset.yaml "path: /sys" "host /sys not mounted"
+done
+for kv in 1.29.0 1.30.9; do
+  render "rro-$kv" "${CENTRAL[@]}" --set nodeCollector.mode=full --set nodeCollector.logs.dockerContainers=true --kube-version "$kv"
+  hasnt "rro-$kv" node-collector-daemonset.yaml "recursiveReadOnly" "no recursiveReadOnly before 1.31"
+  has "rro-$kv" node-collector-daemonset.yaml "path: /var/log/pods" "still mounts pod logs"
+done
+hasnt rro-1.31.0 node-collector-daemonset.yaml "mountPropagation" "no mountPropagation (recursiveReadOnly needs None)"
 
 render nologs "${CENTRAL[@]}" --set logs.enabled=false
 hasnt nologs node-collector-configmap.yaml "filelog" "logs.enabled=false: no pod logs"

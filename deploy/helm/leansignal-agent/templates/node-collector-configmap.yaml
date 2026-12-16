@@ -58,10 +58,11 @@ data:
         {{- end }}
     {{- end }}
     {{- if $hostMetrics }}
-      # The host's /proc and /sys are mounted at /hostfs (never the host root
-      # filesystem), so no filesystem scraper - node filesystem usage comes
-      # from kubeletstats. No network scraper: without hostNetwork it would
-      # report the pod's own interfaces.
+      # Only the host's /proc is mounted, at /hostfs/proc (never /sys or the
+      # host root filesystem): every scraper below reads /proc alone (the
+      # cpu.frequency metric, off by default, would need /sys). No filesystem
+      # scraper - node filesystem usage comes from kubeletstats. No network
+      # scraper: without hostNetwork it would report the pod's own interfaces.
       hostmetrics:
         root_path: /hostfs
         collection_interval: {{ $nc.hostMetrics.collectionInterval }}
