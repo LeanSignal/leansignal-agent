@@ -108,6 +108,14 @@ home `/var/lib/leansignal-agent`), never as root:
   and `ProtectHome` (`read-only` for the agent, `yes` for the stores).
 - The user is in `systemd-journal`, so the journald receivers can read the
   stores' logs.
+- `install.sh` and `upgrade.sh` never write, re-own or re-mode a file in
+  `/etc/leansignal-agent` through a link. With remote config write on, the
+  `leansignal-agent` user can create entries there, so the installer first
+  takes that write access back for the rest of the run, then stops with an
+  error if `config.yaml`, `loki.yaml`, `tempo.yaml`, their `.new` templates,
+  `config.yaml.bak` or `agent.env` is a symlink, a hard link or not a regular
+  file. Keep these as regular files (a config managed elsewhere should be
+  copied in, not symlinked); an unexpected link there is worth investigating.
 
 What this means when you add sources to `config.yaml`:
 

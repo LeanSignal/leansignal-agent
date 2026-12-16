@@ -61,6 +61,18 @@ All notable changes to this project are documented here. The format is based on
   write is on while the agent runs as root. `--allow-remote-config` sets the
   key, plus the Linux directory permissions and drop-in for a migrated install,
   and the rollback restores the previous config.
+- **The installers no longer write or re-own config files through links.**
+  With remote config write on, `/etc/leansignal-agent` is writable by the
+  `leansignal-agent` user, and `install.sh` (run as root) wrote the `.new`
+  templates and chowned/chmodded every config file by name, following any
+  symlink found there: a link planted by a compromised agent or store could
+  make a root-only file readable by that user, or overwrite it. `install.sh`
+  now takes group write access off the directory for the run and stops with an
+  error when one of the files it manages is a symlink, a hard link or not a
+  regular file, and writes `agent.env` to a new file. `upgrade.sh
+  --allow-remote-config` checks `config.yaml` the same way before setting the
+  key, and its rollback restores the config to a new file. A `config.yaml`
+  symlinked to a file elsewhere is now refused: copy it in instead.
 - **A saved config's `.bak` is replaced rather than written in place**, so an
   unprivileged agent can refresh a backup left by an earlier root-run agent.
 - **`get_diagnosis` no longer writes its cache dumps through a shared,
