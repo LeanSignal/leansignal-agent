@@ -116,6 +116,13 @@ All notable changes to this project are documented here. The format is based on
   two are equivalent).
 
 ### Fixed
+- **Node collectors and edge agents no longer drop data when the central agent
+  is away for more than 5 minutes.** Their `otlp/central` exporter gave up on a
+  request after the default 5 min of retries, so the batches in flight when the
+  agent went away (about the first 10 s of data) were dropped. It now retries
+  until the agent is back; the byte-capped queue (32 MB per node by default)
+  bounds what is held. Hand-managed edge configs: set
+  `retry_on_failure.max_elapsed_time: 0` on `otlp/central`.
 - **Helm chart: the agent Service no longer sends OTLP/HTTP to the local
   Tempo.** Its selector was only `app.kubernetes.io/name` + `instance`, which
   the bundled Tempo pod carries too, and Tempo names its OTLP ingest port

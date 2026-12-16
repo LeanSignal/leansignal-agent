@@ -204,7 +204,7 @@ All under `nodeCollector.`; the chart's
 | `podSecurityContext` | `{}` (automatic, by mode) | a non-empty map replaces the automatic one verbatim |
 | `resources` | requests 100m / 128Mi, limits 1 CPU / 512Mi | keep a memory limit: the memory limiter works in % of it |
 | `gomemlimit` | `400MiB` | keep at ~75-80% of the memory limit |
-| `exporter.queueSizeBytes` | `32000000` | per-node buffer while the agent is unreachable |
+| `exporter.queueSizeBytes` | `32000000` | per-node buffer while the agent is unreachable, in memory (lost if the node collector pod restarts meanwhile); requests are retried until the agent is back |
 | `existingConfigMap` | `""` | your own node collector config (a `config.yaml` key) instead of the rendered one |
 | `priorityClassName`, `nodeSelector`, `tolerations`, `affinity`, `updateStrategy`, `podAnnotations`, `podLabels`, `extraEnv`, `extraVolumes`, `extraVolumeMounts` | | as usual; `tolerations` default to every taint, `nodeSelector` to Linux, `affinity` excludes Fargate and virtual nodes |
 | `serviceAccount.create` / `.name`, `rbac.create`, `rbac.kubeletProxy` | `true`, `""`, `true`, `false` | its own ServiceAccount and ClusterRole |

@@ -81,6 +81,11 @@ exporters:
       insecure: true
     retry_on_failure:
       enabled: true
+      # Retry until the agent is back: the default gives up on a request
+      # after 5 min, which dropped the batches in flight when the agent
+      # went away (about the first 10 s of data) on any longer outage.
+      # The byte-capped queue below bounds what is held meanwhile.
+      max_elapsed_time: 0
     # Cap each request at ~3 MB of proto bytes, under gRPC's default 4 MiB
     # receive limit: a central still running that default rejects bigger
     # messages outright, and retrying cannot fix it. Bytes batching merges
