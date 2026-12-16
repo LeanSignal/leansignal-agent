@@ -27,7 +27,9 @@ One release runs two kinds of collector pod, from the same image:
 
 Only the agent connects to LeanSignal and counts as an agent; the node
 collectors are forwarders that never appear under **Agents**. See
-[Node collector](#node-collector).
+[Node collector](#node-collector), and
+[How the node collector talks to the agent](#how-the-node-collector-talks-to-the-agent)
+for the link between the two and how to check it.
 
 ## Before you begin
 
@@ -343,7 +345,11 @@ helm upgrade --install leansignal-agent \
 Setting `leansignal.centralAgentGrpcUrl` (or `leansignal.mode=edge`) switches the
 rendered pipeline to the edge forwarder. The central agent's OTLP Service must
 be reachable from this cluster and is unauthenticated by design (keep it on a
-trusted network). The wrapper equivalent is
+trusted network); see
+[Another cluster: edge release → this agent](#another-cluster-edge-release--this-agent)
+for a Service that exposes only port 4317, and how to check the link. The edge
+forwarder speaks plaintext gRPC, so the chart's TLS `ingress` is not a way in
+for it. The wrapper equivalent is
 `k8s-install.sh --agent-name NAME --central-url HOST:PORT --cluster-name NAME`.
 
 - The edge release runs its own `k8s_cluster` receiver and node collectors;
@@ -603,6 +609,152 @@ Send your own app telemetry (metrics, logs and traces) to the in-cluster OTLP
 service `leansignal-agent-leansignal-agent.leansignal.svc:4317` (gRPC) / `:4318`
 (HTTP); log shippers can push to the Loki receiver on `:3500` (HTTP) / `:3600`
 (gRPC). Container logs need no shipper: the node collector reads them.
+
+## How the node collector talks to the agent
+
+One `helm install` creates both halves and connects them. There is no address,
+key or port to configure between them.
+
+| | agent (the gateway) | node collector |
+|---|---|---|
+| Object | Deployment `<release>-leansignal-agent`, 1 replica | DaemonSet `<release>-leansignal-agent-node`, one pod per Linux node |
+| Talks to LeanSignal | yes: control stream, and the demanded subset of the data | never |
+| Receives | OTLP on Service `<release>-leansignal-agent` — `4317` gRPC, `4318` HTTP — and Loki push on `3500`/`3600` | nothing from outside (health check `13133` only) |
+| Sends to | its local stores (everything) and LeanSignal (the demanded subset) | the agent's Service, OTLP/gRPC |
+| Needs | the agent key and the tenant | no key, no tenant |
+
+**The link.** Every node collector exports over **OTLP/gRPC, plaintext (h2c)**,
+to the agent's Service:
+
+```text
+<release>-leansignal-agent.<namespace>.svc:4317
+leansignal-agent-leansignal-agent.leansignal.svc:4317     # release leansignal-agent in namespace leansignal
+```
+
+The chart writes that address into the node collectors' ConfigMap from the
+release name, the namespace and `service.otlpGRPCPort`. The hop is
+unauthenticated and stays inside the cluster; the chart's optional
+`networkPolicy` always admits the release's own node collectors. Node
+collectors forward everything; the agent writes it all to its local stores and
+sends only what is demanded to LeanSignal. While the agent is unreachable each
+node collector keeps up to `nodeCollector.exporter.queueSizeBytes` (32 MB) in
+memory and retries until the agent is back.
+
+**What you set, and what is automatic.**
+
+| You set | Automatic |
+|---|---|
+| the agent key (`leansignal.agentKey.value` or `existingSecret`) and `leansignal.tenant` — the agent only | the DaemonSet, its ServiceAccount and RBAC (`nodes/stats`, pod watch) |
+| `clusterName` — stamped on the agent's data and on every node collector's | the export address above |
+| the namespace label `pod-security.kubernetes.io/enforce=privileged`, for host metrics and pod logs | each node collector's identity: `leansignal_agent_name="<clusterName>/<node>"`, `host_name=<node>`, `leansignal_mode="edge"` |
+| optionally `nodeCollector.mode` (`auto` reads the label above) | the agent stops its own single-node `kubeletstats` |
+
+**Check the link.** On a 2-node kind cluster (release `leansignal-agent`,
+namespace `leansignal`, `clusterName=kind-e2e`) these commands printed:
+
+```bash
+# 1. a node collector on every node, all up to date: DESIRED = READY = UP-TO-DATE
+kubectl -n leansignal get ds leansignal-agent-leansignal-agent-node
+# NAME                                     DESIRED   CURRENT   READY   UP-TO-DATE   AVAILABLE   NODE SELECTOR
+# leansignal-agent-leansignal-agent-node   2         2         2       2            2           kubernetes.io/os=linux
+
+# 2. where they send
+kubectl -n leansignal get cm leansignal-agent-leansignal-agent-node \
+  -o jsonpath='{.data.config\.yaml}' | grep -A1 'otlp/central:'
+#   otlp/central:
+#     endpoint: "leansignal-agent-leansignal-agent.leansignal.svc:4317"
+
+# 3. the agent pod is behind that Service (one ready endpoint)
+kubectl -n leansignal get endpointslices -l kubernetes.io/service-name=leansignal-agent-leansignal-agent
+# NAME                                      ADDRESSTYPE   PORTS                        ENDPOINTS
+# leansignal-agent-leansignal-agent-jzzm4   IPv4          4318,3600,3500 + 1 more...   10.244.1.10
+
+# 4. the agent has every node's data: one "central" plus one "edge" per node
+kubectl -n leansignal port-forward svc/leansignal-agent-victoria-metrics-single-server 8428:8428 &
+curl -s http://127.0.0.1:8428/api/v1/query \
+  --data-urlencode 'query=count by (leansignal_agent_name, leansignal_mode) (otelcol_process_uptime_seconds_total)'
+# kind-e2e central · kind-e2e/leansignal-e2e-control-plane edge · kind-e2e/leansignal-e2e-worker edge
+
+# 5. nothing failed on the way: 0 for every node
+curl -s http://127.0.0.1:8428/api/v1/query \
+  --data-urlencode 'query=sum by (leansignal_agent_name) (otelcol_exporter_send_failed_metric_points_total{exporter="otlp/central"})'
+```
+
+### Another cluster: edge release → this agent
+
+A second cluster (B) can report through this cluster's agent (A). B runs the
+chart in **edge** mode: an edge Deployment plus its own node collectors, no
+local stores, no key, no control stream. B's node collectors send to B's edge
+Deployment exactly as above, and the edge Deployment forwards everything to
+A's agent on port 4317.
+
+**Cluster A** — the normal install, plus a way in for port 4317 only. The
+chart's own Service is ClusterIP and carries every receiver port; the chart has
+no Service annotations, so switching it to `service.type=LoadBalancer` usually
+gives an internet-facing load balancer for 4317, 4318, 3500 and 3600. Add your
+own Service instead:
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: leansignal-agent-otlp-remote
+  namespace: leansignal
+  # annotations: your platform's internal load balancer annotation
+spec:
+  type: LoadBalancer            # internal; NodePort works too on a private network
+  selector:                     # the chart Service's selector: the agent pod only
+    app.kubernetes.io/name: leansignal-agent
+    app.kubernetes.io/instance: leansignal-agent
+    app.kubernetes.io/component: agent
+  ports:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: otlp-grpc
+```
+
+**Cluster B** — no key, no tenant, its own `clusterName`:
+
+```bash
+kubectl create namespace leansignal
+kubectl label namespace leansignal pod-security.kubernetes.io/enforce=privileged
+
+helm upgrade --install leansignal-agent \
+  oci://ghcr.io/leansignal/charts/leansignal-agent \
+  -n leansignal \
+  --set leansignal.mode=edge \
+  --set leansignal.centralAgentGrpcUrl="A_ADDRESS:4317" \
+  --set victoria-metrics-single.enabled=false \
+  --set clusterName="prod-us1"
+```
+
+`A_ADDRESS:4317` is the address of that Service as seen from B's pods (with a
+NodePort: a node IP of A and the node port). **Security:** this port is
+unauthenticated, and the edge forwarder speaks plaintext gRPC — the chart has
+no TLS setting for it, so the chart's `ingress` (which terminates TLS) is not a
+way in for edges. Keep the path private (internal load balancer, VPN or
+peering) and restrict who may connect (`loadBalancerSourceRanges`, firewall).
+If you enable the chart's `networkPolicy`, its `otlpFrom` must also admit that
+traffic.
+
+Check it from A, as in step 4 above with B's cluster name:
+`count by (leansignal_agent_name, leansignal_mode) (otelcol_process_uptime_seconds_total{k8s_cluster_name="prod-us1"})`
+returns `prod-us1` (the edge Deployment) and `prod-us1/<node>` per node, all
+`edge`; `count by (k8s_node_name) (k8s_node_cpu_usage{k8s_cluster_name="prod-us1"})`
+returns B's nodes. In B, nothing may be dropped:
+`kubectl -n leansignal logs -l app.kubernetes.io/instance=leansignal-agent --prefix | grep -c 'Dropping data'`
+prints `0`. More in [Edge releases](#edge-releases-another-cluster).
+
+### When the link fails
+
+| What you see | Meaning | Fix |
+|---|---|---|
+| DaemonSet `UP-TO-DATE` below `DESIRED`; `kubectl -n leansignal get events --field-selector reason=FailedCreate` shows `violates PodSecurity "restricted:latest": … hostPath` | The namespace (or a cluster-wide default) does not allow `privileged`, and the chart could not tell | Label the namespace `privileged`, or `nodeCollector.mode=kubeletOnly` — see [Modes and Pod Security](#modes-and-pod-security) |
+| Node collector logs: `info … Exporting failed. Will retry the request after interval … otlp/central … dial tcp <IP>:4317: connect: connection refused` | The agent is not ready yet (first seconds after install) or restarting | Nothing, if it stops once the agent pod is Ready: the data is retried, not lost. If it goes on, check the agent pod and step 3 above |
+| `error … Exporting failed. Dropping data.` | Data was lost: the per-node buffer filled during a long outage, or a hand-managed config without `max_elapsed_time: 0` | Bring the agent back; raise `nodeCollector.exporter.queueSizeBytes` for longer outages |
+| In cluster B: `Will retry` with `i/o timeout` or `connection refused` to `A_ADDRESS:4317`, nothing from B in A | B's pods cannot reach A's port 4317 | Test from a pod in B: `kubectl run nc --rm -it --image=busybox:1.37.0 --restart=Never -- nc -vz -w 3 A_HOST 4317`; fix the load balancer, firewall or `otlpFrom` |
+| Two clusters show up as one in the Kubernetes integration | Both releases use the same `clusterName` (empty means the release name, usually `leansignal-agent` on both) | Give each cluster its own `clusterName` |
+| `kubectl logs deploy/leansignal-agent-leansignal-agent` prints Loki's or Tempo's log | That Deployment's selector also matches the Loki and Tempo pods | Select by label: `-l app.kubernetes.io/instance=leansignal-agent,app.kubernetes.io/component=agent` |
 
 ## Manage
 
