@@ -44,6 +44,18 @@ info() { printf '\033[0;36m[leansignal]\033[0m %s\n' "$*"; }
 warn() { printf '\033[0;33m[leansignal] WARNING:\033[0m %s\n' "$*" >&2; }
 err()  { printf '\033[0;31m[leansignal] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
+# plain_conf_file PATH — succeed when PATH does not exist or is a regular file
+# with one link; fail for a symlink (dangling too), a hard link, a directory or
+# another special file. As root this script writes, chowns and chmods files in
+# the config dir, and each of those follows a link to its target.
+# (keep identical in install.sh and upgrade.sh)
+plain_conf_file() {
+  if [ -L "$1" ]; then return 1; fi
+  if [ ! -e "$1" ]; then return 0; fi
+  [ -f "$1" ] || return 1
+  [ -z "$(find "$1" -maxdepth 0 -links +1)" ]
+}
+
 usage() {
   cat <<'EOF'
 Usage: upgrade.sh [options]
@@ -248,8 +260,18 @@ fi
 # runs as $SVC_USER, the agent also needs to be able to replace files in
 # $CONF_DIR, which the unit's ProtectSystem=strict re-opens via a drop-in.
 # The originals are kept in $tmp so a rollback can put them back.
+#
+# With remote config write already on, $CONF_DIR is writable by $SVC_USER, so
+# anything running as that user (a store keeps running during the upgrade) can
+# have put a link at config.yaml: take that write access back first, so no
+# entry can appear after the check, and write only to a plain file.
 REMOTE_CFG_CHANGED=0
 allow_remote_config() {
+  chmod go-w "$CONF_DIR"
+  if ! plain_conf_file "$AGENT_CFG"; then
+    warn "$AGENT_CFG is a symbolic link, a hard link or not a regular file, so remote_config_write was not set and $CONF_DIR stays read-only to the agent. Replace it with a regular file and re-run with --allow-remote-config."
+    return 0
+  fi
   cp -p "$AGENT_CFG" "$tmp/config.yaml.orig"
   set_remote_config_write "$AGENT_CFG" true || { warn "could not set remote_config_write in $AGENT_CFG"; return 0; }
   REMOTE_CFG_CHANGED=1
@@ -276,6 +298,10 @@ allow_remote_config() {
 }
 undo_remote_config() {
   [ "$REMOTE_CFG_CHANGED" -eq 1 ] || return 0
+  # The agent could write $CONF_DIR since allow_remote_config: close it before
+  # restoring, and restore to a new file rather than through what is there now.
+  chmod go-w "$CONF_DIR"
+  rm -f "$AGENT_CFG"
   cp -p "$tmp/config.yaml.orig" "$AGENT_CFG"
   if [ "$PLATFORM" = linux ] && [ "$RUNS_AS_ROOT" -eq 0 ]; then
     chmod 0750 "$CONF_DIR"

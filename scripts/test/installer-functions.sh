@@ -130,8 +130,14 @@ check "other block: untouched" "$(sed -n 6p "$work/other.yaml")" "    remote_con
 # With remote config write on, the service user can create entries in the
 # config dir; install.sh, as root, must not write or re-own through a link it
 # left there.
+# upgrade.sh carries a copy for the config it rewrites with --allow-remote-config.
 awk '/^plain_conf_file\(\) \{/, /^}$/' "$INSTALL/install.sh" > "$work/plain.fn"
+awk '/^plain_conf_file\(\) \{/, /^}$/' "$INSTALL/upgrade.sh" > "$work/plain-upgrade.fn"
 [ -s "$work/plain.fn" ] || { echo "FAIL: plain_conf_file not found in install.sh"; exit 1; }
+if diff -u "$work/plain.fn" "$work/plain-upgrade.fn"; then pass=$((pass + 1)); else
+  echo "FAIL: plain_conf_file differs between install.sh and upgrade.sh"
+  fail=$((fail + 1))
+fi
 # shellcheck source=/dev/null
 . "$work/plain.fn"
 plain() { if plain_conf_file "$1"; then echo ok; else echo refused; fi; }
@@ -173,6 +179,25 @@ check "install.sh: config dir locked before the check" "$([ -n "$lock" ] && [ -n
 check "install.sh: config dir checked before the first write" "$([ -n "$checked" ] && [ -n "$first_write" ] && [ "$checked" -lt "$first_write" ] && echo yes)" "yes"
 # shellcheck disable=SC2016 # a literal "$CONF_DIR" in the pattern
 check "install.sh: re-owns only the checked files" "$(grep -c '^  for f in \$CONF_FILES; do$' "$INSTALL/install.sh")" "1"
+
+# upgrade.sh: --allow-remote-config locks and checks the config before it
+# rewrites it; a rollback restores to a new file, after locking the dir.
+fn_body() { awk -v f="$1" '$0 ~ "^" f "\\(\\) \\{" { p = 1 } p { print } p && /^}$/ { exit }' "$INSTALL/upgrade.sh"; }
+fn_body allow_remote_config > "$work/allow.fn"
+fn_body undo_remote_config > "$work/undo.fn"
+fline() { grep -n -m1 -F -e "$2" "$1" | cut -d: -f1 || true; }
+before() { # file first second -> yes when both are there, first earlier
+  local a b; a="$(fline "$1" "$2")"; b="$(fline "$1" "$3")"
+  if [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; then echo yes; else echo no; fi
+}
+# shellcheck disable=SC2016 # literal variable names in the patterns
+check "upgrade.sh allow: locks before checking" "$(before "$work/allow.fn" 'chmod go-w "$CONF_DIR"' 'plain_conf_file "$AGENT_CFG"')" "yes"
+# shellcheck disable=SC2016 # literal variable names in the patterns
+check "upgrade.sh allow: checks before writing" "$(before "$work/allow.fn" 'plain_conf_file "$AGENT_CFG"' 'set_remote_config_write "$AGENT_CFG"')" "yes"
+# shellcheck disable=SC2016 # literal variable names in the patterns
+check "upgrade.sh undo: locks before restoring" "$(before "$work/undo.fn" 'chmod go-w "$CONF_DIR"' 'rm -f "$AGENT_CFG"')" "yes"
+# shellcheck disable=SC2016 # literal variable names in the patterns
+check "upgrade.sh undo: restores to a new file" "$(before "$work/undo.fn" 'rm -f "$AGENT_CFG"' 'cp -p "$tmp/config.yaml.orig" "$AGENT_CFG"')" "yes"
 
 # --- systemd units -------------------------------------------------------------
 for unit in leansignal-agent leansignal-victoria-metrics leansignal-loki leansignal-tempo; do
