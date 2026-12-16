@@ -47,7 +47,9 @@ render() {
 # t <name> <template>: path of one template's rendered documents
 t() { echo "$OUT/$1/$2"; }
 # found <name> <template> <fixed string>: in a non-comment line?
-found() { [ -f "$(t "$1" "$2")" ] && grep -v '^[[:space:]]*#' "$(t "$1" "$2")" | grep -qF -- "$3"; }
+# Not grep -q: it exits at the first match, the first grep can then die of
+# SIGPIPE, and with pipefail a match read as "not found" now and then.
+found() { [ -f "$(t "$1" "$2")" ] && grep -v '^[[:space:]]*#' "$(t "$1" "$2")" | grep -F -- "$3" >/dev/null; }
 # has/hasnt <name> <template> <fixed string> <what>
 has()   { if found "$1" "$2" "$3"; then ok "$1: $4"; else bad "$1: $4 (no '$3' in $2)"; fi; }
 hasnt() { if found "$1" "$2" "$3"; then bad "$1: $4 ('$3' in $2)"; else ok "$1: $4"; fi; }
