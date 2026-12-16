@@ -82,9 +82,18 @@ jobs:
       - uses: actions/checkout@v5
       - uses: azure/setup-helm@v5
       - name: Install kubeconform
+        env:
+          KUBECONFORM_VERSION: v0.7.0
+          # kubeconform-linux-amd64.tar.gz in that release's CHECKSUMS file.
+          KUBECONFORM_SHA256: c31518ddd122663b3f3aa874cfe8178cb0988de944f29c74a0b9260920d115d3
         run: |
-          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.7.0/kubeconform-linux-amd64.tar.gz \
-            | sudo tar -xz -C /usr/local/bin kubeconform
+          d="$RUNNER_TEMP/kubeconform"
+          mkdir -p "$d"
+          curl -fsSL -o "$d/kubeconform.tar.gz" \
+            "https://github.com/yannh/kubeconform/releases/download/$KUBECONFORM_VERSION/kubeconform-linux-amd64.tar.gz"
+          echo "$KUBECONFORM_SHA256  $d/kubeconform.tar.gz" | sha256sum -c -
+          tar -xzf "$d/kubeconform.tar.gz" -C "$d" kubeconform
+          echo "$d" >>"$GITHUB_PATH"
       - name: Lint chart
         run: |
           helm dependency update deploy/helm/leansignal-agent
