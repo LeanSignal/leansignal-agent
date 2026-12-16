@@ -228,12 +228,28 @@ creates cluster-scoped objects — the ClusterRoles and ClusterRoleBindings of
 the agent and the node collector — so such an install fails in every mode,
 with `clusterroles.rbac.authorization.k8s.io "…" is forbidden`. Setting the mode
 does not help. Install with `--set rbac.create=false --set
-nodeCollector.rbac.create=false` (`k8s-install.sh --no-rbac`) and have a cluster admin grant the two
-ServiceAccounts (`<release>-leansignal-agent` and
-`<release>-leansignal-agent-node`) the rules of the chart's ClusterRoles
-(`helm template … --show-only templates/rbac.yaml --show-only
-templates/node-collector-rbac.yaml` prints them); the Pod Security label on
-the namespace is theirs to set as well. On OpenShift, mode `full` also creates a
+nodeCollector.rbac.create=false` (`k8s-install.sh --no-rbac`) and have a
+cluster admin grant the two ServiceAccounts (`<release>-leansignal-agent` and
+`<release>-leansignal-agent-node`) the rules of the chart's ClusterRoles. This
+prints those ClusterRoles and their bindings, ready for the admin's
+`kubectl apply -f -`; render it with the release name, namespace and values
+you install with:
+
+```bash
+helm template leansignal-agent oci://ghcr.io/leansignal/charts/leansignal-agent \
+  --namespace leansignal --version <chart-version> \
+  --set leansignal.tenant=YOUR_TENANT --set leansignal.agentKey.value=unused \
+  --set nodeCollector.serviceAccount.create=false \
+  --set nodeCollector.serviceAccount.name=leansignal-agent-leansignal-agent-node \
+  --show-only templates/rbac.yaml --show-only templates/node-collector-rbac.yaml
+```
+
+The two `serviceAccount` settings keep the node collector's ServiceAccount
+out of the output (the name is `<release>-leansignal-agent-node`). Applied
+before the install, that ServiceAccount would make `helm install` fail with
+`ServiceAccount "…" exists and cannot be imported into the current release`,
+and applied without `-n` it lands in the admin's current namespace. The Pod
+Security label on the namespace is theirs to set as well. On OpenShift, mode `full` also creates a
 SecurityContextConstraints, which needs a cluster admin too: use
 `kubeletOnly` there, or install as an admin. An installer that may not even
 `get` its namespace (`admin` and `edit` may) also fails in mode `auto` with
