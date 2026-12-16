@@ -104,6 +104,25 @@ Each line prints `PASS` or `FAIL` with what it saw; the run ends with
   `leansignal.io` query from any pod except the DNS check pod (and did log
   those, so the canary works).
 
+`check` asserts against the state `up` leaves: an ingest gateway that has
+received nothing yet and a control stub with no demand set. A second `check`
+on the same clusters fails the fail-closed assertion, because the first
+one's pushes are still in the gateway log. To run it again, reset the stubs
+first. Stop the agent before the gateway restarts: it keeps its demand set
+in memory and would push to the new gateway.
+
+```bash
+kubectl -n leansignal scale deploy/leansignal-agent-leansignal-agent --replicas=0
+kubectl -n ls-stubs rollout restart deploy/control-stub deploy/ingest-gw
+kubectl -n ls-stubs rollout status deploy/control-stub && kubectl -n ls-stubs rollout status deploy/ingest-gw
+scripts/dev/kind-e2e.sh up      # helm upgrade puts the agent back at 1 replica
+scripts/dev/kind-e2e.sh check
+```
+
+The CoreDNS assertion reads the whole CoreDNS log. A `leansignal.io` lookup
+from any pod other than the DNS check (your own `nslookup`, for example)
+fails it until CoreDNS restarts; `up` then runs the DNS check again.
+
 ## `edge`: a second cluster
 
 `edge` creates a second, single-node cluster `$EDGE_CLUSTER` (pod and service
