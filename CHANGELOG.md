@@ -116,6 +116,15 @@ All notable changes to this project are documented here. The format is based on
   two are equivalent).
 
 ### Fixed
+- **Agents stop in seconds instead of ~30-40 s.** At shutdown the loopback OTLP
+  receiver closes before the agent's own metrics and logs are flushed to it,
+  and that final flush retried with the default timeouts. Pods were SIGKILLed
+  after the 30 s grace period on every rollout, `docker compose stop` (10 s)
+  always ended in a SIGKILL, and a host agent took 40 s to exit. The loopback
+  telemetry exporters in the chart and in `config/*.yaml` and
+  `deploy/docker/agent-config.yaml` now have `timeout: 2000` (ms): 6-7 s.
+  Hand-managed configs: add `timeout: 2000` under each
+  `endpoint: http://127.0.0.1:4317` in `service.telemetry`.
 - **Helm chart: a node collector restarted during an agent outage no longer
   loses what it had read.** Its export buffer was in memory while the log read
   offsets on the node had already moved past those lines, so a node collector
