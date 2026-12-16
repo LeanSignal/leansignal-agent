@@ -95,10 +95,19 @@ helm upgrade --install leansignal-agent \
 ```
 
 There is also a convenience wrapper,
-[`scripts/install/k8s-install.sh`](../scripts/install/k8s-install.sh). It
-requires `--agent-name`, takes `--cluster-name` (default: the agent name),
+[`scripts/install/k8s-install.sh`](../scripts/install/k8s-install.sh):
+
+```bash
+LEANSIGNAL_AGENT_KEY=YOUR_AGENT_KEY ./k8s-install.sh \
+  --agent-name prod-eu1 --tenant YOUR_TENANT --cluster-name prod-eu1
+```
+
+It requires `--agent-name`, takes `--cluster-name` (default: the agent name),
 `--node-collector-mode auto|full|kubeletOnly` and `--no-node-collector`. The
-namespace (`--namespace`, default `leansignal`; not `default` or
+key comes from `LEANSIGNAL_AGENT_KEY` or `--agent-key` (visible in `ps` while
+the script runs) and reaches helm in a temporary values file only you can
+read, removed on exit; `--agent-key-secret NAME` uses an existing Secret
+instead. The namespace (`--namespace`, default `leansignal`; not `default` or
 `kube-*`) is labelled `privileged` only when the script creates it: an
 existing namespace is never relabelled, whatever its Pod Security level. If
 you may not create the namespace the script stops and says so; if you may not

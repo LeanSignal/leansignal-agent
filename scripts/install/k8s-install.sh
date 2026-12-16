@@ -4,7 +4,10 @@
 # You need your agent key, an agent name, and the tenant; the gRPC control host
 # and the ingest host are derived from the tenant and domain (default
 # eu11.leansignal.io):
-#   ./k8s-install.sh --agent-key KEY --agent-name NAME --tenant TENANT
+#   LEANSIGNAL_AGENT_KEY=KEY ./k8s-install.sh --agent-name NAME --tenant TENANT
+# The key can also be given as --agent-key KEY (visible in `ps` while this
+# runs), or as an existing Secret: --agent-key-secret NAME (key "agent-key").
+# It reaches helm in a temporary 0600 values file, never on its command line.
 #
 # EDGE mode (forward OTLP to a central agent; no local VM, tenant or key needed):
 #   ./k8s-install.sh --agent-name NAME --central-url HOST:PORT
@@ -22,16 +25,17 @@ CHART="${CHART:-oci://ghcr.io/leansignal/charts/leansignal-agent}"
 RELEASE="${RELEASE:-leansignal-agent}"
 NAMESPACE="${NAMESPACE:-leansignal}"
 VERSION="${CHART_VERSION:-}"
-AGENT_KEY=""; AGENT_NAME=""; TENANT=""; DOMAIN="${LEANSIGNAL_DOMAIN:-eu11.leansignal.io}"
+AGENT_KEY="${LEANSIGNAL_AGENT_KEY:-}"; AGENT_KEY_SECRET=""; AGENT_NAME=""; TENANT=""; DOMAIN="${LEANSIGNAL_DOMAIN:-eu11.leansignal.io}"
 ENDPOINT=""; DATAPLANE_ENDPOINT=""; ENABLE_VM=1
 CENTRAL_URL="${CENTRAL_AGENT_GRPC_URL:-}"
 CLUSTER_NAME=""; NODE_COLLECTOR=1; NC_MODE=""
 
-usage() { sed -n '2,18p' "$0"; }
+usage() { sed -n '2,21p' "$0"; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --agent-key) AGENT_KEY="$2"; shift 2;;
+    --agent-key-secret) AGENT_KEY_SECRET="$2"; shift 2;;
     --agent-name) AGENT_NAME="$2"; shift 2;;
     --central-url) CENTRAL_URL="$2"; shift 2;;
     --tenant) TENANT="$2"; shift 2;;
@@ -55,7 +59,8 @@ command -v helm >/dev/null 2>&1 || { echo "helm not found" >&2; exit 1; }
 # EDGE mode: forward OTLP to a central agent; no local VM, no tenant, and no
 # agent key (it authenticates to nothing - the central agent does).
 if [ -n "$CENTRAL_URL" ]; then MODE=edge; ENABLE_VM=0; else MODE=central; fi
-[ "$MODE" = edge ] || [ -n "$AGENT_KEY" ] || { echo "--agent-key required (or use --central-url for edge mode)" >&2; exit 1; }
+[ "$MODE" = edge ] || [ -n "$AGENT_KEY" ] || [ -n "$AGENT_KEY_SECRET" ] || { echo "agent key required: LEANSIGNAL_AGENT_KEY, --agent-key or --agent-key-secret (or use --central-url for edge mode)" >&2; exit 1; }
+case "$AGENT_KEY" in *[[:cntrl:]]*) echo "agent key: contains control characters" >&2; exit 1;; esac
 [ "$MODE" = edge ] || [ -n "$TENANT" ] || [ -n "$ENDPOINT" ] || { echo "--tenant required (or --endpoint), or use --central-url for edge mode" >&2; exit 1; }
 # Same rule as the chart's clusterName check, so a bad name fails before helm runs.
 if [ -n "$CLUSTER_NAME" ] && ! grep -Eq '^[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$' <<<"$CLUSTER_NAME"; then
@@ -115,6 +120,14 @@ else
   echo "error: kubectl get namespace $NAMESPACE: $NS_ERR" >&2; exit 1
 fi
 
+# The agent key goes to helm in a values file only this user can read, removed
+# on exit - not on helm's command line (visible in `ps`, echoed below).
+KEY_VALUES=""
+cleanup() { if [ -n "$KEY_VALUES" ]; then rm -f "$KEY_VALUES"; fi; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 args=(upgrade --install "$RELEASE" "$CHART"
   --namespace "$NAMESPACE"
   --set "leansignal.agentName=${AGENT_NAME}"
@@ -124,7 +137,14 @@ args=(upgrade --install "$RELEASE" "$CHART"
 if [ "$MODE" = edge ]; then
   args+=(--set "leansignal.mode=edge" --set "leansignal.centralAgentGrpcUrl=${CENTRAL_URL}")
 fi
-[ -n "$AGENT_KEY" ]          && args+=(--set "leansignal.agentKey.value=${AGENT_KEY}")
+if [ -n "$AGENT_KEY_SECRET" ]; then
+  args+=(--set "leansignal.agentKey.existingSecret=${AGENT_KEY_SECRET}")
+elif [ -n "$AGENT_KEY" ]; then
+  KEY_VALUES="$(umask 077; mktemp "${TMPDIR:-/tmp}/leansignal-agent-key.XXXXXX")"
+  k="${AGENT_KEY//\\/\\\\}"; k="${k//\"/\\\"}"
+  printf 'leansignal:\n  agentKey:\n    value: "%s"\n' "$k" >"$KEY_VALUES"
+  args+=(-f "$KEY_VALUES")
+fi
 [ -n "$CLUSTER_NAME" ]       && args+=(--set "clusterName=${CLUSTER_NAME}")
 [ "$NODE_COLLECTOR" -eq 0 ]  && args+=(--set "nodeCollector.enabled=false")
 [ -n "$NC_MODE" ]            && args+=(--set "nodeCollector.mode=${NC_MODE}")
