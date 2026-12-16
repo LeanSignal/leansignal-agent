@@ -825,8 +825,13 @@ This removes everything in [What gets created](#what-gets-created) except the
 VictoriaMetrics PVC (delete it with `kubectl -n leansignal delete pvc …`, or
 delete the namespace), the namespace and its Pod Security label, and — in mode
 `full` — the read-offset directory on each node,
-`/var/lib/leansignal-agent/leansignal_leansignal-agent`. It holds a few
-kilobytes; to remove it, e.g.
-`kubectl debug node/NODE -it --image=busybox -- rm -rf /host/var/lib/leansignal-agent/leansignal_leansignal-agent`.
+`/var/lib/leansignal-agent/leansignal_leansignal-agent` (tens to a few hundred
+kilobytes). A later install with the same release name and namespace picks
+these offsets up: its collectors first read what pods logged in between, as far
+as the log files still exist on the node — no gap, but after a long pause a
+burst of old lines. For a fresh start, remove the directory on each node, e.g.
+`kubectl debug node/NODE -it --image=busybox -- rm -rf /host/var/lib/leansignal-agent/leansignal_leansignal-agent`,
+then delete the finished `node-debugger-NODE-…` pod it leaves behind
+(`kubectl get pods`).
 The agent stays listed under **Agents** as disconnected until you delete it
 there.
