@@ -52,7 +52,10 @@ All notable changes to this project are documented here. The format is based on
   Pod Security default set cluster-wide (RKE2 CIS profile, k3s hardened) is not
   visible to the chart either. An installer without `get` on namespaces must
   set the mode explicitly too (the lookup fails the install; an explicit mode
-  skips it).
+  skips it). An installer with namespace rights only (a RoleBinding to
+  `admin`) cannot create the chart's ClusterRoles in any mode: it installs
+  with `rbac.create=false` and `nodeCollector.rbac.create=false`, and a
+  cluster admin grants the ServiceAccounts.
 - **Node collector settings** (`nodeCollector.*`, see `values.yaml`):
   `kubeletStats.endpoint` (IPv6 single-stack: `https://[${env:K8S_NODE_IP}]:10250`),
   `kubeletStats.insecureSkipVerify` (default `true`: kubelet serving

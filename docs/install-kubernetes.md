@@ -183,17 +183,33 @@ label the namespace `privileged` and run the same `helm upgrade` again, or
 install the chart into a dedicated `privileged` namespace. Two things it cannot
 see:
 
-- **GitOps and offline renders** — `helm template`, Argo CD, Flux, `--dry-run`
-  have no cluster to ask and get `full`. **Set `nodeCollector.mode`
-  explicitly there.**
+- **GitOps and offline renders** — `helm template`, Argo CD, Flux and
+  `helm install --dry-run` (client side, the default) have no cluster to ask
+  and get `full`. **Set `nodeCollector.mode` explicitly there.**
+  `--dry-run=server` does read the namespace and shows the mode a real install
+  would pick.
 - **Cluster-wide Pod Security defaults** — RKE2 with the CIS profile and k3s
   hardened enforce `restricted` on unlabelled namespaces (Talos enforces
   `baseline`). Label the namespace `privileged` (a namespace label wins over
   the default) or use `kubeletOnly`.
 
-An installer that may not `get` the namespace (a namespace-scoped CI or
-Helm user) fails the install in mode `auto` with `namespaces "…" is
-forbidden`: set `nodeCollector.mode` explicitly, which skips the lookup.
+**Installing with namespace rights only** (a CI ServiceAccount or user bound
+to `admin` or `edit` in the namespace through a RoleBinding): the chart
+creates cluster-scoped objects — the ClusterRoles and ClusterRoleBindings of
+the agent and the node collector — so such an install fails in every mode,
+with `clusterroles.rbac.authorization.k8s.io "…" is forbidden`. Setting the mode
+does not help. Install with `--set rbac.create=false --set
+nodeCollector.rbac.create=false` and have a cluster admin grant the two
+ServiceAccounts (`<release>-leansignal-agent` and
+`<release>-leansignal-agent-node`) the rules of the chart's ClusterRoles
+(`helm template … --show-only templates/rbac.yaml --show-only
+templates/node-collector-rbac.yaml` prints them); the Pod Security label on
+the namespace is theirs to set as well. On OpenShift, mode `full` also creates a
+SecurityContextConstraints, which needs a cluster admin too: use
+`kubeletOnly` there, or install as an admin. An installer that may not even
+`get` its namespace (`admin` and `edit` may) also fails in mode `auto` with
+`namespaces "…" is forbidden`: set `nodeCollector.mode` explicitly, which
+skips that lookup.
 
 If the DaemonSet's `UP-TO-DATE` stays below `DESIRED`, the pods were
 rejected: `kubectl -n leansignal get events --field-selector reason=FailedCreate`.
