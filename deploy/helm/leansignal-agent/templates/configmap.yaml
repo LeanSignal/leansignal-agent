@@ -451,6 +451,14 @@ data:
         # timeout (ms) on each exporter: at shutdown the loopback receiver is
         # already gone, and the final flushes would otherwise retry for ~30s -
         # the whole terminationGracePeriod - before the pod is SIGKILLed.
+    {{- if eq (int .Values.replicaCount) 1 }}
+        # service.instance.id (the instance label, and a Loki stream label) is
+        # the agent's name: the collector's default is a new random id per
+        # start, i.e. new series and a new log stream on every restart. Left
+        # random with several replicas, which must not share one.
+        resource:
+          service.instance.id: "${env:LEANSIGNAL_AGENT_NAME}"
+    {{- end }}
         metrics:
           level: detailed
           readers:

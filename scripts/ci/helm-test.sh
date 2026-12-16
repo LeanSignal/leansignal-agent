@@ -92,6 +92,7 @@ for mode in central edge; do
 
       # Agent identity and cluster name, own data only.
       hasnt "$n" configmap.yaml "action: upsert" "identity attributes use insert"
+      has "$n" configmap.yaml 'service.instance.id: "${env:LEANSIGNAL_AGENT_NAME}"' "agent self-telemetry instance is the agent name"
       has "$n" service.yaml "app.kubernetes.io/component: agent" "Service selects the agent pod only"
       has "$n" deployment.yaml 'value: "host.name=lsa"' "agent host.name pinned to the cluster name"
       if [ "$mode" = central ]; then
@@ -122,6 +123,7 @@ for mode in central edge; do
         hasnt "$n" rbac.yaml "nodes/stats" "agent ClusterRole without nodes/stats"
         has "$n" node-collector-configmap.yaml "endpoint: \"$FULL.$NS.svc:4317\"" "node collector sends to this release's Service"
         has "$n" node-collector-configmap.yaml "level: normal" "node self-metrics at level normal"
+        has "$n" node-collector-configmap.yaml 'service.instance.id: "${env:K8S_NODE_NAME}"' "node self-telemetry instance is the node"
         # Waiting never times out on v0.141: no API server, no healthy pod.
         has "$n" node-collector-configmap.yaml "wait_for_metadata: false" "k8sattributes does not block startup"
         hasnt "$n" node-collector-configmap.yaml "wait_for_metadata: true" "k8sattributes never waits for the pod cache"
@@ -264,6 +266,10 @@ for x in a b; do
       ok "twins-$x: a binding refers to ClusterRole $role"; else bad "twins-$x: no roleRef to $role"; fi
   done
 done
+
+# Several replicas must not share one service.instance.id: keep the random one.
+render replicas "${CENTRAL[@]}" --set replicaCount=2
+hasnt replicas configmap.yaml "service.instance.id" "replicaCount 2: no fixed instance id"
 
 render nologs "${CENTRAL[@]}" --set logs.enabled=false
 hasnt nologs node-collector-configmap.yaml "filelog" "logs.enabled=false: no pod logs"

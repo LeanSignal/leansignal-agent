@@ -118,6 +118,12 @@ All notable changes to this project are documented here. The format is based on
   every container restart, so `k8s_container_restarts` and the other container
   series split into one series per container instance; namespace, pod and
   container name identify the container.
+- **Helm chart: self-telemetry keeps one `service.instance.id` across
+  restarts** — the node name on the node collectors, the agent name
+  (`leansignal_agent_name`) on the agent with `replicaCount: 1`. It was a new
+  random id on every start, so each restart opened new `otelcol_*` series
+  (the `instance` label) and a new Loki stream (`service_instance_id`). A
+  one-time change of those label values on upgrade.
 - **Helm chart: the agent's default `leansignal_agent_name` is the cluster
   name** (was the node name, which changed whenever the pod moved, and now
   names that node's collector as `<cluster>/<node>`), and its

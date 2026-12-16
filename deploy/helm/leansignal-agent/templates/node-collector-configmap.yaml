@@ -247,6 +247,11 @@ data:
         # would add many series for little use. timeout (ms): the final flushes
         # at shutdown find the loopback receiver gone; without it they hold the
         # pod ~30s, until SIGKILL, on every rollout.
+        # service.instance.id (the instance label, and a Loki stream label) is
+        # the node: the collector's default is a new random id per start, i.e.
+        # new series and a new log stream on every restart.
+        resource:
+          service.instance.id: "${env:K8S_NODE_NAME}"
         metrics:
           level: normal
           readers:
