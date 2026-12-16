@@ -152,6 +152,7 @@ for mode in central edge; do
           # Loki refuses entries over 256 KiB: cut unsplit lines there, drop the rest quietly.
           has "$n" node-collector-configmap.yaml "        max_log_size: 262144" "full: filelog cuts lines at 256 KiB"
           has "$n" node-collector-configmap.yaml "id: drop-cut-off-rest" "full: cut-off pieces dropped before the container parser"
+          hasnt "$n" node-collector-configmap.yaml "type: router" "full: no Docker branch without dockerContainers"
           hasnt "$n" node-collector-configmap.yaml "filesystem:" "full: no filesystem scraper (no host rootfs)"
         else
           hasnt "$n" node-collector-daemonset.yaml "hostPath" "kubeletOnly: no hostPath"
@@ -241,6 +242,11 @@ for kv in 1.31.0 1.31.4-eks-1234567 1.35.0; do
   if [ "$c" = 3 ]; then ok "rro-$kv: /proc, /var/log/pods and docker containers recursively read-only"; else bad "rro-$kv: recursiveReadOnly on $c of 3 host mounts"; fi
   hasnt "rro-$kv" node-collector-daemonset.yaml "path: /sys" "host /sys not mounted"
 done
+# dockerContainers: Docker JSON lines get their own branch (merge 16 KiB pieces, drop the "\n").
+for s in "id: runtime-format" "format: docker" "id: docker-partials" "is_last_entry: 'body endsWith \"\\n\"'" "id: docker-newline" "id: parsed"; do
+  has rro-1.31.0 node-collector-configmap.yaml "$s" "dockerContainers: $s"
+done
+has rro-1.31.0 node-collector-configmap.yaml "output: parsed" "dockerContainers: CRI lines skip the Docker branch"
 for kv in 1.29.0 1.30.9; do
   render "rro-$kv" "${CENTRAL[@]}" --set nodeCollector.mode=full --set nodeCollector.logs.dockerContainers=true --kube-version "$kv"
   hasnt "rro-$kv" node-collector-daemonset.yaml "recursiveReadOnly" "no recursiveReadOnly before 1.31"

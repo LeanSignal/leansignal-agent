@@ -114,9 +114,43 @@ data:
           - type: filter
             id: drop-cut-off-rest
             expr: 'not (body matches "^\\{" or body matches "^[^ ]+ (stdout|stderr) ")'
+        {{- if $nc.logs.dockerContainers }}
+          # cri-dockerd nodes write Docker's JSON lines: it splits long lines
+          # into 16 KiB entries, the last ending in "\n", and the container
+          # parser merges only CRI partial lines. Docker lines get their own
+          # branch, which merges the pieces and drops the trailing newline.
+          - type: router
+            id: runtime-format
+            routes:
+              - expr: 'body matches "^\\{"'
+                output: docker-parser
+            default: container-parser
           - type: container
             id: container-parser
             max_log_size: {{ $nc.logs.maxLogSize | int }}
+            output: parsed
+          - type: container
+            id: docker-parser
+            format: docker
+          - type: recombine
+            id: docker-partials
+            combine_field: body
+            combine_with: ""
+            is_last_entry: 'body endsWith "\n"'
+            source_identifier: attributes["log.file.path"]
+            max_log_size: {{ $nc.logs.maxLogSize | int }}
+          - type: regex_replace
+            id: docker-newline
+            field: body
+            regex: '\n$'
+            replace_with: ""
+          - type: noop
+            id: parsed
+        {{- else }}
+          - type: container
+            id: container-parser
+            max_log_size: {{ $nc.logs.maxLogSize | int }}
+        {{- end }}
     {{- end }}
 
     processors:

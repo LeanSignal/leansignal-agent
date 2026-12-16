@@ -441,7 +441,11 @@ nodeCollector:
       enabled: true
       hostPath: /var/lib/leansignal-agent
     # Nodes running cri-dockerd keep the files /var/log/pods links to under
-    # /var/lib/docker/containers: set true there to mount it as well.
+    # /var/lib/docker/containers: set true there to mount it as well. Their
+    # Docker JSON lines are then merged from Docker's 16 KiB pieces (up to
+    # maxLogSize, like CRI partial lines) and lose the trailing newline, so
+    # they arrive as on containerd. Nodes with containerd or CRI-O are not
+    # affected by this setting.
     dockerContainers: false
 
   k8sAttributes:
