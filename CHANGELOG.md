@@ -197,8 +197,11 @@ All notable changes to this project are documented here. The format is based on
   LeanSignal when demanded: size the agent and `localLoki` accordingly.
 - **Identity changes once** (see Changed): `host_name` and, without
   `leansignal.agentName`, `leansignal_agent_name` of the agent; `container_id`
-  gone from `k8s_cluster` series; `k8s_cluster_name` everywhere. Adjust alerts
-  and saved queries that filter on the old values.
+  gone from `k8s_cluster` series; `k8s_cluster_name` everywhere; kubelet series
+  come from the node collectors (`leansignal_mode="edge"`, `host_name=<node>`)
+  and pod/container ones gain `k8s_node_name` and the workload name, so every
+  kubelet series starts over. Adjust alerts and saved queries that filter on
+  the old values.
 - **Edge releases** can be upgraded before or after their central (they now cap
   batches at ~3 MB, under the old 4 MiB limit). After the upgrade they run node
   collectors too (label their namespace), so **every pod log line of that

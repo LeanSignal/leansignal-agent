@@ -729,7 +729,10 @@ What changes:
 - A DaemonSet appears, and the agent stops scraping its own node's kubelet
   (its ClusterRole drops `nodes/stats`). Kubelet series now come from every
   node, with `leansignal_mode="edge"`, `host_name=<node>` and
-  `leansignal_agent_name="<cluster>/<node>"`.
+  `leansignal_agent_name="<cluster>/<node>"`. Pod and container kubelet series
+  also gain `k8s_node_name` and their workload's name (`k8s_deployment_name`,
+  `k8s_statefulset_name`, `k8s_daemonset_name`, `k8s_job_name`,
+  `k8s_cronjob_name`), so every kubelet series starts over as a new series.
 - **Every pod log of the cluster** flows into the local Loki (minus
   `kube-system`): expect more load on the agent and its Loki — see
   [Sizing](#sizing).
