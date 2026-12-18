@@ -20,6 +20,13 @@ curl -fsSL https://raw.githubusercontent.com/LeanSignal/leansignal-agent/main/sc
 The same script handles Linux and macOS; it detects the platform automatically.
 See [install-linux.md](install-linux.md) for the full flag list.
 
+Unlike on Linux, the launchd daemons run as **root**. Editing the agent's
+config from the LeanSignal app is therefore off unless you pass
+`--allow-remote-config`: a config edit can point a receiver at any file the
+agent can read, which on macOS is every file. See
+[Editing the collector config from the UI](install-linux.md#editing-the-collector-config-from-the-ui);
+on macOS the flag only sets `remote_config_write: true` in `config.yaml`.
+
 ## It's already collecting
 
 The installer creates and starts the launchd daemons, so the agent is running

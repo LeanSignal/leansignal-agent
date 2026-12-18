@@ -69,19 +69,25 @@ extensions:
     local_tempo_query_url: "http://127.0.0.1:3200"
     # Where the get_diagnosis command writes the cache YAML dumps
     # (KnownTimeseriesCache.yaml, DiscoveredTimeseriesCache.yaml,
-    # DemandTimeseriesCache.yaml). Defaults to /tmp/leansignal-agent.
-    # diagnostics_dir: /tmp/leansignal-agent
+    # DemandTimeseriesCache.yaml): the agent's own data directory, which no
+    # other user can write to. Unset, it falls back to /tmp/leansignal-agent.
+    diagnostics_dir: __DATA_DIR__/diagnostics
     #
     # Whether tenant admins may EDIT this config from the LeanSignal UI (Agents
-    # page -> agent -> Configuration). Reading it is always allowed for them;
-    # this gates writes, and defaults to true. A saved config is validated
+    # page -> agent -> Configuration), leanctl or the agent_config_update MCP
+    # tool. Reading it is always allowed for them; this gates writes, and is
+    # OFF unless the host operator opts in. A saved config is validated
     # (`leansignal-agent validate`) before it is written, the previous file is
-    # kept as <path>.bak, and the collector reloads in place.
+    # kept as <path>.bak, and the agent restarts to apply it.
     #
-    # Set it to false where the config must not change remotely: an OTEL config
-    # can be pointed at arbitrary host files (a filelog receiver) and export
-    # them anywhere, so a remote write is effectively file-read on this host.
-    # remote_config_write: false
+    # Off by default because an OTEL config can be pointed at arbitrary host
+    # files (a filelog receiver) and export them anywhere, so a remote write is
+    # effectively file-read on this host with the agent's privileges. The
+    # installers set it to true only with --allow-remote-config
+    # (-AllowRemoteConfig on Windows), which on Linux also lets the agent's
+    # unprivileged service user write this directory. Setting it by hand on
+    # Linux needs that too; see docs/install-linux.md.
+    remote_config_write: false
     #
     # Which file a remote write targets when the request names none. Defaults to
     # the first `--config file:...` on the command line (this file).

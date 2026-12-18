@@ -98,7 +98,10 @@ config:
 ```
 
 The chart then provisions a small **PVC** and an init container seeds it **once**
-from the ConfigMap on first start. From then on the config is editable from the
+from the ConfigMap on first start. It also turns on the agent's
+`remote_config_write` setting, which is off by default: in the rendered config,
+and as a `--set` flag on the agent container, so a PVC seeded by an older chart
+(or from your own `existingConfigMap`) is editable too. From then on the config is editable from the
 app, from `leanctl`, or through the `agent_config_update` MCP tool — and a saved
 config is validated, backed up as `config.yaml.bak`, and applied by the agent
 **restarting itself** — it logs `restarting to reload the config`, exits with

@@ -2,8 +2,9 @@
 
 Installs the agent, a co-located VictoriaMetrics (local metrics store), a
 co-located Loki (local log store) and a co-located Tempo (local trace store),
-registered as **systemd** services. Requires
-root (the script uses `sudo`). amd64 and arm64 are supported.
+registered as **systemd** services that run as the unprivileged
+`leansignal-agent` system user. The installer needs root (the script uses
+`sudo`); the services do not. amd64 and arm64 are supported.
 
 ## Install
 
@@ -43,6 +44,7 @@ curl -fsSL https://raw.githubusercontent.com/LeanSignal/leansignal-agent/main/sc
 | `--no-tempo` | don't install the local Tempo (trace store) |
 | `--tempo-version X.Y.Z` | override the pinned Tempo version |
 | `--from-upstream` | pull VictoriaMetrics from upstream instead of the bundle |
+| `--allow-remote-config` | let tenant admins **edit** this agent's config from the LeanSignal app (`remote_config_write: true`). Off by default; see [Editing the collector config from the UI](#editing-the-collector-config-from-the-ui). Also applied to an existing `config.yaml` when re-running the installer |
 
 ### Edge mode
 
@@ -83,11 +85,55 @@ until a dashboard demands it** (same demand model as metrics).
 | `/etc/leansignal-agent/config.yaml` | collector config |
 | `/etc/leansignal-agent/loki.yaml` | local Loki config |
 | `/etc/leansignal-agent/tempo.yaml` | local Tempo config |
-| `/etc/leansignal-agent/agent.env` | endpoints + key (mode 0600) |
+| `/etc/leansignal-agent/agent.env` | endpoints + key (`root`, mode 0600; systemd reads it) |
 | `/var/lib/leansignal-agent/vm` | local VM data |
 | `/var/lib/leansignal-agent/loki` | local Loki data |
 | `/var/lib/leansignal-agent/tempo` | local Tempo data |
+| `/var/lib/leansignal-agent/logs-offsets`, `/var/lib/leansignal-agent/diagnostics` | the agent's read offsets and `get_diagnosis` dumps |
 | `/etc/systemd/system/leansignal-agent.service`, `leansignal-victoria-metrics.service`, `leansignal-loki.service`, `leansignal-tempo.service` | services |
+| `leansignal-agent` system user and group | what every service runs as |
+
+### Service user and sandbox
+
+All four services run as the `leansignal-agent` system user (no login shell,
+home `/var/lib/leansignal-agent`), never as root:
+
+- `/etc/leansignal-agent` and its YAML files are owned by `root` and readable
+  by the `leansignal-agent` group (mode 0750/0640). The agent can change them
+  only when remote config write is on (below).
+- `/var/lib/leansignal-agent` is owned by `leansignal-agent`; each store writes
+  only its own subdirectory.
+- Each unit sets `NoNewPrivileges=yes`, `ProtectSystem=strict` (the whole
+  filesystem is read-only except the unit's `ReadWritePaths=`), `PrivateTmp=yes`,
+  and `ProtectHome` (`read-only` for the agent, `yes` for the stores).
+- The user is in `systemd-journal`, so the journald receivers can read the
+  stores' logs.
+- `install.sh` and `upgrade.sh` never write, re-own or re-mode a file in
+  `/etc/leansignal-agent` through a link. With remote config write on, the
+  `leansignal-agent` user can create entries there, so the installer first
+  takes that write access back for the rest of the run, then stops with an
+  error if `config.yaml`, `loki.yaml`, `tempo.yaml`, their `.new` templates,
+  `config.yaml.bak` or `agent.env` is a symlink, a hard link or not a regular
+  file. Keep these as regular files (a config managed elsewhere should be
+  copied in, not symlinked); an unexpected link there is worth investigating.
+
+What this means when you add sources to `config.yaml`:
+
+- **Files only root can read are out of reach.** Many logs under `/var/log` are
+  `root:adm 0640`. Give the agent access to exactly those, for example
+  `sudo setfacl -m u:leansignal-agent:r /var/log/nginx/access.log` (plus `x` on
+  the directories), or add the user to the owning group:
+  `sudo usermod -aG adm leansignal-agent`, then restart the agent. Prefer the
+  narrowest grant: every file the agent can read is a file a config edit could
+  export.
+- **Anything that writes outside `/var/lib/leansignal-agent`**, such as a
+  `file` exporter, needs a `ReadWritePaths=` for that path in a drop-in
+  (`sudo systemctl edit leansignal-agent`).
+- The `hostmetrics` scrapers work as is. The `process` scraper (not enabled by
+  default) sees other users' processes only partially without root.
+
+Running the agent as root again is possible (a drop-in with `User=root`), but
+then a config edit, from you or from the app, can read every file on the host.
 
 ## Manage
 
@@ -140,11 +186,45 @@ Re-running the installer never clobbers an existing config; it writes
 
 #### Editing the collector config from the UI
 
-You don't have to SSH in to change `config.yaml`. In the LeanSignal app, open
-**Agents**, click the agent's name, and pick the **Configuration** tab: it shows
-the collector config files this agent was started with, read live off this host,
-and lets an admin edit them. Only the collector config is reachable this way —
-`agent.env`, `loki.yaml` and `tempo.yaml` are not.
+In the LeanSignal app, open **Agents**, click the agent's name, and pick the
+**Configuration** tab: it shows the collector config files this agent was
+started with, read live off this host. Reading is always available to tenant
+admins. **Editing is off by default** and is the host operator's decision:
+
+```bash
+# at install time
+curl -fsSL https://raw.githubusercontent.com/LeanSignal/leansignal-agent/main/scripts/install/install.sh \
+  | sudo bash -s -- --agent-key YOUR_KEY --agent-name this-host --tenant YOUR_TENANT --allow-remote-config
+```
+
+The flag does three things: it sets `remote_config_write: true` on the
+`leansignal_edge_controller` extension in `config.yaml`, makes
+`/etc/leansignal-agent` writable by the `leansignal-agent` group, and adds a
+systemd drop-in that re-opens that directory under `ProtectSystem=strict`.
+Re-running the installer, or `upgrade.sh`, with the flag does the same for an
+existing install. By hand:
+
+```bash
+# 1. add `remote_config_write: true` under leansignal_edge_controller in config.yaml
+sudo chmod 0770 /etc/leansignal-agent
+sudo mkdir -p /etc/systemd/system/leansignal-agent.service.d
+printf '[Service]\nReadWritePaths=/etc/leansignal-agent\n' \
+  | sudo tee /etc/systemd/system/leansignal-agent.service.d/remote-config-write.conf
+sudo systemctl daemon-reload && sudo systemctl restart leansignal-agent
+```
+
+Setting only the YAML key is not enough: the agent then reports the file as
+read-only on the host.
+
+Why it is opt-in: an OTEL config can point a receiver at any file the agent can
+read and export it anywhere, so being able to edit the config remotely means
+being able to read files on this host. Anyone who can act as a tenant admin, or
+who compromises the control plane, gets that. Turn it on where the LeanSignal
+tenant admins and this host's operators are the same people. Running as an
+unprivileged user limits it to what `leansignal-agent` can read.
+
+Only the collector config is reachable this way; `agent.env`, `loki.yaml` and
+`tempo.yaml` are not.
 
 Saving is guarded, because a config the collector can't load takes the agent
 down and only SSH gets it back:
@@ -179,12 +259,17 @@ sudo cp /etc/leansignal-agent/config.yaml.bak /etc/leansignal-agent/config.yaml
 sudo systemctl restart leansignal-agent
 ```
 
-To turn UI editing off for this host, set `remote_config_write: false` on the
-`leansignal_edge_controller` extension in `config.yaml`. Reading the config in
-the UI stays available; only writes are refused. Worth doing where the
-LeanSignal tenant admins and this host's operators are not the same people — an
-OTEL config can be pointed at arbitrary files on this host and export them
-elsewhere, so a remote config write is effectively file-read here.
+To turn UI editing off again, set `remote_config_write: false` in
+`config.yaml` and close the directory again:
+
+```bash
+sudo chmod 0750 /etc/leansignal-agent
+sudo rm /etc/systemd/system/leansignal-agent.service.d/remote-config-write.conf
+sudo systemctl daemon-reload && sudo systemctl restart leansignal-agent
+```
+
+Re-running the installer without the flag also does the last part whenever
+`config.yaml` does not say `true`.
 
 ### The stores' own logs
 
@@ -270,9 +355,22 @@ curl -fsSL https://raw.githubusercontent.com/LeanSignal/leansignal-agent/main/sc
 ```
 See [Upgrading](upgrading.md) for agent-only vs VM upgrades, data safety, and rollback.
 
+Two things the upgrade script reports rather than changes:
+
+- **Remote config write is now off unless set.** If your `config.yaml` never
+  set `remote_config_write`, the agent used to accept edits from the app and
+  stops after the upgrade; the script warns. Pass `--allow-remote-config` to
+  keep it on.
+- **An install made before the service user existed keeps running as root.**
+  The script says so. To switch, re-run `install.sh` with your usual flags: it
+  keeps `config.yaml` and the stored data, moves their ownership to
+  `leansignal-agent`, and installs the sandboxed units. First check that no
+  receiver you added reads files only root can read (see
+  [Service user and sandbox](#service-user-and-sandbox)).
+
 ## Uninstall
 
-Removes all four binaries + services (agent, VictoriaMetrics, Loki, Tempo). Keeps config + local store data unless you pass `--purge`.
+Removes all four binaries + services (agent, VictoriaMetrics, Loki, Tempo). Keeps config + local store data, and the `leansignal-agent` user that owns them, unless you pass `--purge`.
 
 **Download, then run** (clearest — `--purge` is a normal script argument):
 

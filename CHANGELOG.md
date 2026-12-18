@@ -4,6 +4,104 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Security
+- **Editing an agent's config from the LeanSignal app is now opt-in
+  (`remote_config_write` defaults to `false`).** A config edit can point a
+  receiver at any file the agent can read and export it, so with the old
+  default of `true` anyone able to act as a tenant admin, or a compromised
+  control plane, could read files on every host running the agent, and host
+  installs ran it as root. Reading the config in the app is unchanged. The
+  shipped host config now states `remote_config_write: false` explicitly. The
+  agent logs at startup whether edits are accepted, and warns when they are
+  enabled while it runs as root. The app already shows a disabled agent's
+  config read-only, with the setting to change.
+  - **Upgrading:** a config that never set the key relied on the old default,
+    so after upgrading the agent binary, editing from the app stops until you
+    add `remote_config_write: true` under `leansignal_edge_controller`. The
+    upgrade scripts print this, and `--allow-remote-config` /
+    `-AllowRemoteConfig` adds it for you.
+  - **Helm:** `config.writable: true` keeps working unchanged. The chart now
+    renders `remote_config_write` from it, and passes
+    `--set=extensions.leansignal_edge_controller.remote_config_write=true` so
+    a PVC seeded by an older chart, or an `existingConfigMap`, stays editable.
+    The default (`writable: false`) is unaffected: a ConfigMap mount was never
+    writable.
+  - **Docker compose:** the example config sets it to `false` explicitly. Its
+    config is a read-only bind mount, so nothing changes in practice.
+- **Linux host installs run every service as an unprivileged
+  `leansignal-agent` system user, in a systemd sandbox.** The agent and the
+  co-located VictoriaMetrics, Loki and Tempo used to run as root, so anything
+  that could steer the agent's config could reach every file on the host. The
+  installer now creates the user (in `systemd-journal`, so the journald
+  receivers still read the stores' logs) and gives it `/var/lib/leansignal-agent`.
+  `/etc/leansignal-agent` stays root-owned and group-readable, and `agent.env`
+  stays root-only. Each unit sets `NoNewPrivileges`, `ProtectSystem=strict`
+  with `ReadWritePaths` for its own data directory, `PrivateTmp` and
+  `ProtectHome` (`read-only` for the agent, so filesystem metrics for a
+  separate `/home` stay correct). The agent keeps reading what the default
+  config collects. Receivers you add for files only root can read need access
+  granted to the user (see `docs/install-linux.md`). Re-running the installer
+  over an older install stops the services, moves ownership of the data
+  directory to the user and restarts them; it now restarts services instead of
+  leaving already running ones on the old binaries. `uninstall.sh --purge` also
+  removes the user.
+- **Installers: `--allow-remote-config` (`-AllowRemoteConfig` on Windows)** is
+  the explicit opt-in for editing the config from the LeanSignal app. It sets
+  `remote_config_write: true`, including in a config kept from an earlier
+  install. On Linux it also makes `/etc/leansignal-agent` group-writable and adds
+  the drop-in `leansignal-agent.service.d/remote-config-write.conf`, which
+  re-opens that directory under `ProtectSystem=strict`. On macOS and Windows,
+  where the agent still runs as root / LocalSystem, the installers warn what
+  that grants.
+- **Upgrades report instead of silently changing behaviour.** `upgrade.sh` and
+  `upgrade.ps1` leave the service user alone: a root-run install stays root,
+  and the script prints how to move it with `install.sh`. They warn when the
+  config relied on the old `remote_config_write` default, and warn when remote
+  write is on while the agent runs as root. `--allow-remote-config` sets the
+  key, plus the Linux directory permissions and drop-in for a migrated install,
+  and the rollback restores the previous config.
+- **The installers no longer write or re-own config files through links.**
+  With remote config write on, `/etc/leansignal-agent` is writable by the
+  `leansignal-agent` user, and `install.sh` (run as root) wrote the `.new`
+  templates and chowned/chmodded every config file by name, following any
+  symlink found there: a link planted by a compromised agent or store could
+  make a root-only file readable by that user, or overwrite it. `install.sh`
+  now takes group write access off the directory for the run and stops with an
+  error when one of the files it manages is a symlink, a hard link or not a
+  regular file, and writes `agent.env` to a new file. `upgrade.sh
+  --allow-remote-config` checks `config.yaml` the same way before setting the
+  key, and its rollback restores the config to a new file. A `config.yaml`
+  symlinked to a file elsewhere is now refused: copy it in instead.
+- **A saved config's `.bak` is replaced rather than written in place**, so an
+  unprivileged agent can refresh a backup left by an earlier root-run agent.
+- **`get_diagnosis` no longer writes its cache dumps through a shared,
+  predictable `/tmp` path.** The three YAML dumps went to
+  `/tmp/leansignal-agent/<fixed name>` with a plain create-and-write, as root
+  on host installs. Another local user could create that directory first, or
+  plant a symlink at one of the fixed names, and have the agent overwrite any
+  file on the host. The agent now writes only into a directory that is not a
+  symlink, is owned by its own user, and is not writable by every user. It
+  creates the directory `0700` and stages each dump in a `0600` temp file that
+  it renames into place, so a planted symlink is replaced rather than followed.
+  The host config now sets `diagnostics_dir` to the agent's data directory
+  (`/var/lib/leansignal-agent/diagnostics` on Linux).
+
+### Fixed
+- **Windows: the agent comes back after a config change from the LeanSignal
+  app.** Applying a saved config makes the agent exit (status 75) so its
+  service manager restarts it with the new file. systemd and launchd do, but
+  `install.ps1` never gave the `LeanSignalAgent` service recovery actions, so
+  the Service Control Manager left it stopped until someone started it by
+  hand; a crash did the same. The installer now sets them (`sc.exe failure`:
+  restart after 5s, 5s, then 30s, the count resetting after a day without a
+  failure) plus `sc.exe failureflag 1`, so a collector that fails to start is
+  retried too, as `Restart=on-failure` does on Linux. `upgrade.ps1` sets them
+  on every run, including when the agent is already at the target version,
+  and its binary swap and rollback now retry when the SCM has restarted a
+  failing agent in the meantime. Existing Windows installs need one
+  `upgrade.ps1` (or `install.ps1`) run to pick this up.
+
 ## [0.9.0] - 2026-09-10
 ### Changed
 - **A host install now runs a single configuration file.** The installer used to

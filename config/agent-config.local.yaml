@@ -41,6 +41,9 @@ extensions:
     local_loki_query_url: "${env:LEANSIGNAL_LOCAL_LOKI}"
     # UI edit-mode TRACE queries tunnel here (QueryRequest target QUERY_TARGET_TEMPO).
     local_tempo_query_url: "${env:LEANSIGNAL_LOCAL_TEMPO}"
+    # Let the local UI edit this config (off by default). Fine on a dev box,
+    # where the same person runs the UI and the agent.
+    remote_config_write: true
 
   # Pause-on-limit valves for the tenant ingest exporters (wired via their
   # `auth` slots): a 403 (ingest limit exceeded) pauses that signal's pushes

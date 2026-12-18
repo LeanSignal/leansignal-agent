@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Uninstall the LeanSignal Agent + local VictoriaMetrics (Linux/macOS).
-# Keeps data unless --purge is given.
+# Keeps data unless --purge is given (which on Linux also removes the
+# leansignal-agent service user).
 set -euo pipefail
 
 PURGE=0
@@ -16,6 +17,7 @@ if [ "$os" = linux ]; then
   for svc in leansignal-agent leansignal-victoria-metrics leansignal-loki leansignal-tempo; do
     systemctl disable --now "${svc}.service" 2>/dev/null || true
     rm -f "/etc/systemd/system/${svc}.service"
+    rm -rf "/etc/systemd/system/${svc}.service.d"
   done
   systemctl daemon-reload 2>/dev/null || true
 else
@@ -32,6 +34,15 @@ info "removed binaries and services"
 if [ "$PURGE" -eq 1 ]; then
   rm -rf "$CONF_DIR" "$DATA_DIR"
   info "purged config and data"
+  # The service user owns nothing once the data is gone. Kept otherwise, since
+  # the data left behind is owned by it.
+  if [ "$os" = linux ]; then
+    if getent passwd leansignal-agent >/dev/null 2>&1 && userdel leansignal-agent 2>/dev/null; then
+      info "removed the leansignal-agent service user"
+    fi
+    # userdel drops the user's own group only where USERGROUPS_ENAB is set.
+    if getent group leansignal-agent >/dev/null 2>&1; then groupdel leansignal-agent 2>/dev/null || true; fi
+  fi
 else
   info "kept config ($CONF_DIR) and data ($DATA_DIR); use --purge to remove"
 fi

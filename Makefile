@@ -69,6 +69,10 @@ test: ## Run all unit tests with the race detector (root + proto modules)
 vet: ## go vet
 	go vet ./...
 
+.PHONY: test-installers
+test-installers: ## Test the host installers' helpers, service units and Windows service setup (installs nothing; Windows part needs pwsh)
+	bash scripts/test/installer-functions.sh
+
 # golangci-lint pinned to the CI version so local == CI (see .github/workflows/ci.yml).
 GOLANGCI_VERSION ?= 2.12.2
 GOLANGCI         := $(GOBIN)/golangci-lint

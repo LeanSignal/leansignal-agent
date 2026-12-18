@@ -81,6 +81,9 @@ The `leansignal_edge_controller` extension takes these keys (see
 | `local_tempo_query_url` | `http://127.0.0.1:3200` | **base** URL of the local Tempo's query API — edit-mode **trace** queries tunnel here. Empty ⇒ trace tunnel queries answer `503` |
 | `reconnect_interval` | `5s` | backoff between reconnects |
 | `ping_interval` | `30s` | heartbeat + gRPC keepalive |
+| `remote_config_write` | `false` | allow the LeanSignal app, `leanctl` and the `agent_config_update` MCP tool to **edit** this agent's config files (reading is always allowed). Opt-in: a config edit can point a receiver at any file the agent can read. Host installers set it with `--allow-remote-config` / `-AllowRemoteConfig`, the Helm chart with `config.writable` |
+| `config_file` | first `--config file:` | which file a remote write targets when the request names none |
+| `diagnostics_dir` | `/tmp/leansignal-agent` | where `get_diagnosis` writes its cache dumps. Must be owned by the agent's user and not writable by every user, or nothing is written. Host installs set it to the data directory |
 
 **Base URLs (no path).** The endpoints above are base URLs; the config appends the
 write path and the agent appends the query path. So a single value drives both — e.g.

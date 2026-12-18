@@ -33,6 +33,7 @@ Invoke-WebRequest $u -OutFile install.ps1
 | `-Tenant` | tenant slug (required for **central** mode). The agent resolves the tenant's region from control-center at startup and derives every backend host from it — gRPC control plus the metrics/logs/traces ingest hosts |
 | `-Version` | specific version (default: latest) |
 | `-NoVM` | don't install the local VictoriaMetrics |
+| `-AllowRemoteConfig` | let tenant admins **edit** this agent's config from the LeanSignal app (`remote_config_write: true`; also applied to an existing `config.yaml`). Off by default: the service runs as LocalSystem, so a config edit can point a receiver at any file on this machine |
 
 Advanced — each of these **pins** one value and skips resolution for it; leave
 them unset to let the agent derive everything from `-Tenant`:
@@ -127,6 +128,25 @@ Restart-Service LeanSignalVictoriaMetrics -Force
 ```
 
 Local store: `http://127.0.0.1:8428` · agent health: `http://127.0.0.1:13133`.
+
+### Automatic restart
+
+The installer sets the agent service to **restart when it exits unexpectedly**:
+after 5 seconds, again after 5, then after 30 for every later failure, with the
+count reset after a day without one. The agent relies on this. After applying a
+config saved in the LeanSignal app it exits with status **75** to start again
+with the new file, and the Service Control Manager counts that exit as a
+failure. A collector that fails to start, for example on a config it cannot
+load, is retried the same way rather than left stopped.
+
+Installs made by an older `install.ps1` lack this, so the agent stays stopped
+after a config change from the app until it is started by hand. Run
+`upgrade.ps1` (or re-run `install.ps1`) once to set it. To check:
+
+```powershell
+sc.exe qfailure LeanSignalAgent       # RESET_PERIOD 86400, three RESTART actions
+sc.exe qfailureflag LeanSignalAgent   # FAILURE_ACTIONS_ON_NONCRASH_FAILURES: TRUE
+```
 
 ### Viewing the agent's logs
 
