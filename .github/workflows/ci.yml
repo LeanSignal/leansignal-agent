@@ -65,19 +65,47 @@ jobs:
         run: "$(go env GOPATH)/bin/builder --config manifest.yaml --skip-compilation"
       - name: Compile distribution
         run: cd _build && CGO_ENABLED=0 go build -trimpath -o leansignal-agent .
+      - uses: azure/setup-helm@v5
+      - name: Validate the chart's collector configs with this build
+        # helm-test.sh renders the chart across its modes; with AGENT set it
+        # also runs `leansignal-agent validate` on every rendered agent and
+        # node collector config (scripts/ci/validate-configs.sh: in docker with
+        # --network none, the tenant's domain pinned to stub.invalid, so
+        # nothing is resolved or sent). kubeconform and the --reuse-values
+        # simulation run in the helm job.
+        run: AGENT="$PWD/_build/leansignal-agent" scripts/ci/helm-test.sh
 
   helm:
-    name: Helm lint
+    name: Helm lint + render tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: azure/setup-helm@v5
+      - name: Install kubeconform
+        env:
+          KUBECONFORM_VERSION: v0.7.0
+          # kubeconform-linux-amd64.tar.gz in that release's CHECKSUMS file.
+          KUBECONFORM_SHA256: c31518ddd122663b3f3aa874cfe8178cb0988de944f29c74a0b9260920d115d3
+        run: |
+          d="$RUNNER_TEMP/kubeconform"
+          mkdir -p "$d"
+          curl -fsSL -o "$d/kubeconform.tar.gz" \
+            "https://github.com/yannh/kubeconform/releases/download/$KUBECONFORM_VERSION/kubeconform-linux-amd64.tar.gz"
+          echo "$KUBECONFORM_SHA256  $d/kubeconform.tar.gz" | sha256sum -c -
+          tar -xzf "$d/kubeconform.tar.gz" -C "$d" kubeconform
+          echo "$d" >>"$GITHUB_PATH"
       - name: Lint chart
         run: |
           helm dependency update deploy/helm/leansignal-agent
-          helm lint deploy/helm/leansignal-agent
+          helm lint deploy/helm/leansignal-agent --set leansignal.tenant=t --set leansignal.agentKey.value=k
           helm template lsa deploy/helm/leansignal-agent \
             -f deploy/helm/leansignal-agent/values-example.yaml >/dev/null
+      - name: Render matrix + kubeconform
+        run: |
+          # The --reuse-values simulation renders against the last release's
+          # values.yaml (shallow checkouts carry no tags).
+          git fetch --no-tags --depth=1 origin +refs/tags/v0.9.0:refs/tags/v0.9.0
+          scripts/ci/helm-test.sh
 
   shellcheck:
     name: Shellcheck installers
@@ -88,4 +116,4 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y shellcheck
           # Fail only on errors; benign warnings/info (unused-var, A&&B||C) don't block.
-          shellcheck --severity=error scripts/install/*.sh scripts/release/*.sh
+          shellcheck --severity=error scripts/install/*.sh scripts/release/*.sh scripts/ci/*.sh scripts/dev/*.sh

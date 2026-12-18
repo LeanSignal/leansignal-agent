@@ -29,6 +29,11 @@ distributor:
 storage:
   trace:
     backend: local
+    # Re-read the block list every 30s (default 5m). The ingester drops a
+    # completed block 1m after flushing it (complete_block_timeout below),
+    # and the querier only finds a flushed block once a poll has listed it:
+    # with the default, a trace vanished from search for up to 5 minutes.
+    blocklist_poll: 30s
     # Bound concurrent block reads (compaction/query) so they can't balloon
     # memory. GOMEMLIMIT (set in the systemd unit / launchd plist) is the real
     # memory ceiling on a host install — there is no cgroup limit.
@@ -62,6 +67,15 @@ ingester:
   complete_block_timeout: 1m       # drop completed blocks from RAM quickly
   flush_check_period: 10s
   trace_idle_period: 10s
+
+# Search the backend blocks over the WHOLE requested range. The default
+# (15m) leaves the last 15 minutes to the ingesters, which keep a block
+# only 1m after flushing it (complete_block_timeout above) and cannot
+# search the v2 WAL at all: a trace then dropped out of search ~1-2
+# minutes after it arrived and came back 15 minutes later.
+query_frontend:
+  search:
+    query_backend_after: 0s
 
 # The "~1h window" is APPROXIMATE by design: Tempo has no query-lookback bound
 # (unlike the local Loki's max_query_lookback), deletion is compaction-driven

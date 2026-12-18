@@ -11,7 +11,7 @@ equivalent config from its values.
 |---------|----------------|------------|---------|
 | Control-plane URL | `LEANSIGNAL_ENDPOINT` | `leansignal.endpoint` | gRPC target (`host:port`) of the LeanSignal API |
 | Agent key | `LEANSIGNAL_AGENT_KEY` | `leansignal.agentKey.value` / `existingSecret` | per-agent auth (secret) — used as gRPC metadata **and** as the bearer token on all three ingest paths (metrics vmauth, tenant Loki, tenant Tempo) |
-| Agent name | `LEANSIGNAL_AGENT_NAME` | `leansignal.agentName` (defaults to the node name) | name identifying this agent/host; stamped as the `agent_name` label on every metric (set at install via `--agent-name`) |
+| Agent name | `LEANSIGNAL_AGENT_NAME` | `leansignal.agentName` (defaults to the cluster name) | name identifying this agent/host; stamped as the `leansignal_agent_name` label on every metric (set at install via `--agent-name`) |
 | Dataplane URL (metrics) | `LEANSIGNAL_DATAPLANE_ENDPOINT` | `dataplane.endpoint` | central metrics remote-write target (vmauth ingest in prod) |
 | Logs-ingest URL | `LEANSIGNAL_LOKI_ENDPOINT` | `logs.tenantEndpoint` | tenant logs-ingest **base** (same ingest host; the exporter appends `/otlp/v1/logs`) |
 | Traces-ingest URL | `LEANSIGNAL_TEMPO_ENDPOINT` | `traces.tenantEndpoint` | tenant traces-ingest **base** (same ingest host; the exporter appends `/v1/traces`) |
@@ -20,8 +20,9 @@ equivalent config from its values.
 | Local Tempo URL (traces) | (default OTLP ingest `http://127.0.0.1:4328`) | `localTempo.writeEndpoint` | local full-fidelity traces store (~1h window); OTLP ingest binds `4328` (the collector owns 4317/4318) |
 
 Never hard-code the agent key in the config file — always pass it via env/secret.
-Logs and traces run in **central** mode only; the tenant Loki/Tempo default to the
-same ingest host as the metrics dataplane (path-routed).
+The local Loki/Tempo and the tenant logs/traces ingest are **central**-mode only
+(an edge agent forwards its logs and traces to the central); the tenant
+Loki/Tempo default to the same ingest host as the metrics dataplane (path-routed).
 
 > The `make local-run` / `make cloud-run` dev configs read the local-store URLs
 > from `LEANSIGNAL_LOCAL_VM`, `LEANSIGNAL_LOCAL_LOKI`, and `LEANSIGNAL_LOCAL_TEMPO`
@@ -37,7 +38,9 @@ An agent runs in one of two modes (see the [README](../README.md#agent-modes-cen
   `CENTRAL_AGENT_GRPC_URL` (host install: `--central-url`; Helm:
   `leansignal.centralAgentGrpcUrl`). No local stores, tracker, demand filters, or
   control channel; `LEANSIGNAL_ENDPOINT`/`LEANSIGNAL_DATAPLANE_ENDPOINT`/`--tenant`
-  are not used. `--agent-key` and `--agent-name` are still required for both modes.
+  are not used. The host installers still require `--agent-key` and
+  `--agent-name` in both modes; on Kubernetes (Helm chart, `k8s-install.sh`) an
+  edge release needs no agent key.
 
 | Setting | Env var (host) | Helm value | Purpose |
 |---------|----------------|------------|---------|
@@ -45,7 +48,16 @@ An agent runs in one of two modes (see the [README](../README.md#agent-modes-cen
 
 A central agent's OTLP receiver binds `0.0.0.0` and is **unauthenticated by
 design** so edge agents can reach it — keep it on a trusted/internal network (or
-firewall `:4317`/`:4318`).
+firewall `:4317`/`:4318`). Its gRPC protocol accepts messages up to 16 MiB
+(`max_recv_msg_size_mib`; Helm `receivers.otlp.maxRecvMsgSizeMiB`), and edge
+agents send byte-capped batches of ~3 MB, so large log batches are not refused.
+
+**On Kubernetes** the chart uses edge mode in two places: the **node
+collectors** (one per node, always forwarding to their own release's agent;
+no agent key, tenant or control channel — they do not count as agents), and
+**edge releases** in other clusters (`leansignal.centralAgentGrpcUrl`), whose
+node collectors forward through them. See
+[Install on Kubernetes](install-kubernetes.md).
 
 ## Identity labels
 
@@ -54,10 +66,11 @@ different hosts stay distinct in the shared central store:
 
 | Label | Source |
 |-------|--------|
-| `leansignal_agent_name` | `LEANSIGNAL_AGENT_NAME` (the `resource` processor stamps `leansignal.agent.name`) |
-| `host_name` | the `resourcedetection` processor (`host.name`) |
+| `leansignal_agent_name` | `LEANSIGNAL_AGENT_NAME` (the `resource` processor stamps `leansignal.agent.name`). Helm: `leansignal.agentName`, else the cluster name; node collectors `<cluster>/<node>` |
+| `host_name` | the `resourcedetection` processor (`host.name`). Helm: the cluster name on the agent pod, the node name on node collectors |
 | `os_type` | the `resourcedetection` processor (`os.type`) |
-| `leansignal_mode` | `central` or `edge` (the `resource` processor) |
+| `leansignal_mode` | `central` or `edge` (the `resource` processor); Helm node collectors are `edge` |
+| `k8s_cluster_name` | Helm only: `clusterName` (`k8s.cluster.name`). A central stamps it on what it produces itself and on OTLP that arrives without a cluster name from senders that are not LeanSignal agents — apps and plain OpenTelemetry Collectors, even outside the cluster. Data from edge agents keeps the edge's name, or none for hosts |
 
 The labels are produced by promoting resource attributes with
 `resource_to_telemetry_conversion` on the remote-write exporters. Self-telemetry
@@ -65,6 +78,7 @@ The labels are produced by promoting resource attributes with
 stamps these with `action: insert` (not `upsert`), so identity that **edge** agents
 already put on forwarded data is **preserved** rather than overwritten — that's how
 `leansignal_mode=edge` / the edge's `leansignal_agent_name` survive the hop through the central.
+A Helm edge release inserts too, so node collectors forwarding through it keep theirs.
 
 ## Edge controller settings
 
@@ -115,16 +129,25 @@ a `*/filtered` pipeline (demand filter → central store):
 
 Only the metrics pipeline has a tracker/index; logs and traces are demand-driven
 from selectors pushed down the control stream. All three filters are
-**fail-closed** — nothing leaves until the demand set asks for it. The logs and
-traces pipelines run in **central** mode only.
+**fail-closed** — nothing leaves until the demand set asks for it. The tracker,
+the filters and the local stores are **central**-mode only: an **edge** agent
+has just `metrics/all`, `logs/all` and `traces/all`, each forwarding everything
+to the central agent through its `otlp/central` exporter.
 
 ## Receivers
 
 Host installs default to `otlp` (gRPC `4317`, HTTP `4318` — carrying metrics,
 logs, **and** traces) + a `loki` push receiver (HTTP `3500`, gRPC `3600`, for
-promtail/Alloy-style shippers) + `hostmetrics`. On Kubernetes the chart enables
-`otlp`, `loki`, `k8s_cluster`, and `kubeletstats` (toggle via `receivers.*`
-values). Because this is a full Collector Contrib build, you can add any upstream
+promtail/Alloy-style shippers) + `hostmetrics`. On Kubernetes the chart's agent
+pod enables `otlp`, `loki` and `k8s_cluster` (toggle via `receivers.*` values;
+`receivers.k8sCluster.allocatableTypes` / `nodeConditions` choose the node
+allocatable and condition metrics), and a node collector DaemonSet runs
+`kubeletstats`, `hostmetrics` and `filelog` (pod logs), plus the
+`k8sattributes` processor, on every node (`nodeCollector.*`; in mode
+`kubeletOnly` only `kubeletstats`; with it off, the agent runs `kubeletstats`
+for its own node only — see
+[Install on Kubernetes](install-kubernetes.md#node-collector)). Because this is
+a full Collector Contrib build, you can add any upstream
 receiver/processor/exporter by editing the config.
 
 Host installs run **one** config file — everything the agent runs is in

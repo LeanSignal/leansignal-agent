@@ -1,0 +1,12 @@
+# Edge release for `scripts/dev/kind-e2e.sh edge`: a second kind cluster that
+# runs no agent key, no control stream and no local stores, and forwards
+# everything (its own node collectors included) to the central release's
+# gateway. The script adds image.*, clusterName and
+# leansignal.centralAgentGrpcUrl=<central node IP>:<NodePort> with --set.
+leansignal:
+  mode: edge
+victoria-metrics-single:
+  enabled: false
+resources:
+  requests: { cpu: 50m, memory: 128Mi }
+  limits: { cpu: 500m, memory: 512Mi }

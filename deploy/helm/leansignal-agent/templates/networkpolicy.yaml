@@ -1,0 +1,47 @@
+{{- $np := .Values.networkPolicy | default dict }}
+{{- if and $np.enabled .Values.receivers.otlp.enabled }}
+# Ingress to the agent pod only (not Loki/Tempo/VictoriaMetrics), on the ports
+# it receives on. Kubelet probes are always allowed by NetworkPolicy semantics,
+# and egress (LeanSignal, the local stores) is not restricted.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "leansignal-agent.fullname" . }}-otlp
+  labels:
+    {{- include "leansignal-agent.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "leansignal-agent.agentSelectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- if include "leansignal-agent.nodeCollector.enabled" . }}
+        # This release's node collectors.
+        - podSelector:
+            matchLabels:
+              {{- include "leansignal-agent.nodeCollector.selectorLabels" . | nindent 14 }}
+        {{- end }}
+        {{- with $np.otlpFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- else }}
+        # Every pod in the cluster (pods only: not node IPs, hostNetwork pods,
+        # or traffic through a load balancer or NodePort).
+        - namespaceSelector: {}
+        {{- end }}
+        {{- range $np.otlpFromCIDRs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - port: 4317
+          protocol: TCP
+        - port: 4318
+          protocol: TCP
+        {{- if and .Values.logs.enabled .Values.receivers.loki.enabled (eq (include "leansignal-agent.mode" .) "central") }}
+        - port: 3500
+          protocol: TCP
+        - port: 3600
+          protocol: TCP
+        {{- end }}
+{{- end }}

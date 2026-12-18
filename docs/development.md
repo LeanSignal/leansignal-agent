@@ -57,6 +57,11 @@ Fast iteration on component code doesn't need OCB: `go test -race ./components/.
 — which now exercises the log and trace demand filters alongside the metrics
 tracker and filter.
 
+To try the Helm chart end to end — node collectors, the agent, the control
+stream and demand forwarding, against stubbed LeanSignal services in a local
+kind cluster — run `scripts/dev/kind-e2e.sh up` and `check`; see
+[dev-kind.md](dev-kind.md).
+
 ### Pre-commit hook (lint locally, not in CI)
 
 `make install-hooks` sets `core.hooksPath=.githooks`, so [`.githooks/pre-commit`](../.githooks/pre-commit)

@@ -1,0 +1,17 @@
+{
+  "metrics": [
+    "k8s_node_cpu_usage",
+    "k8s_node_condition_ready",
+    "k8s_pod_phase"
+  ],
+  "metric_selectors": [
+    "{__name__=\"k8s_node_cpu_usage\"}",
+    "{__name__=\"k8s_node_condition_ready\"}",
+    "{__name__=\"k8s_pod_phase\"}"
+  ],
+  "log_selectors": [
+    "{k8s_namespace_name=\"e2e-smoke\"}"
+  ],
+  "trace_selectors": [],
+  "trace_demands": []
+}

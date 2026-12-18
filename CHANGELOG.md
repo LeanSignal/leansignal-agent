@@ -4,6 +4,314 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Added
+- **Helm chart: a per-node collector (DaemonSet), on by default.** Until now the
+  chart's single agent pod scraped `kubeletstats` from **its own node only**, so
+  node, pod and container metrics covered one node of the cluster, and nothing
+  collected host metrics or container logs. The chart now also runs the same
+  image as a DaemonSet (`<release>-leansignal-agent-node`) on every Linux node:
+  `kubeletstats` (via `status.hostIP`), `hostmetrics` (cpu, load, memory,
+  paging, disk, processes — from the host's `/proc`, mounted read-only;
+  neither the host's `/sys` nor its root filesystem is mounted, so node filesystem
+  usage comes from `kubeletstats`), container logs from `/var/log/pods`
+  (`filelog` + the container parser, read offsets kept on the node in
+  `/var/lib/leansignal-agent/<namespace>_<release>`), and `k8sattributes`
+  (workload names; pod logs get the workload as `service.name`; it does not
+  hold startup for the pod cache, so a node collector that cannot reach the
+  API server or may not watch pods still sends everything, only without the
+  workload names — with `nodeCollector.rbac.create=false`, grant its
+  ServiceAccount get/list/watch on pods and namespaces). It forwards
+  OTLP to the release's agent Service and **opens no control channel and needs
+  no agent key** — it does not count as an agent. Each node collector is
+  `leansignal_agent_name="<cluster>/<node>"`, `host_name=<node>`,
+  `leansignal_mode="edge"`, and stamps the cluster name on its data. Pod logs of
+  `kube-system` (`nodeCollector.logs.excludeNamespaces`) and of the chart's own
+  collectors are skipped. Self-telemetry at level `normal`.
+- **`nodeCollector.mode`: `auto` (default), `full` or `kubeletOnly`.** `full`
+  mounts the read-only hostPath volumes and runs as uid 0 (container log files
+  are `0640 root:root`) with every capability dropped, no privilege escalation,
+  a read-only root filesystem and seccomp `RuntimeDefault` — the namespace must
+  allow Pod Security `privileged`. Root without capabilities keeps the rights
+  of the owner of root-owned files — read, and write on a writable mount —
+  which is why only `/proc` and `/var/log/pods` are mounted, read-only (plus
+  the offsets directory, read-write), and never the host's `/sys` or root
+  filesystem with the kubelet's credentials and other pods' Secrets. On
+  Kubernetes 1.31+ those mounts also get `recursiveReadOnly: IfPossible`, so
+  filesystems mounted below them (e.g. `/proc/sys/fs/binfmt_misc`) are
+  read-only too where the runtime supports it (containerd 2.0+, CRI-O 1.30+,
+  Linux 5.12+); elsewhere they stay writable for the node collector (the
+  docs state this residual risk; a non-root node collector is a follow-up).
+  `kubeletOnly` collects `kubeletstats` only,
+  with no hostPath at all, as uid 65532: it passes the `restricted` level.
+  `auto` reads the release namespace's `pod-security.kubernetes.io/enforce`
+  label (Helm `lookup`) and picks `kubeletOnly` for `baseline`/`restricted`,
+  else `full`; the install notes say when it degraded and how to get host
+  metrics and logs. **GitOps renders (`helm template`, Argo CD, Flux) cannot
+  look up the namespace and get `full`: set the mode explicitly there.** A
+  Pod Security default set cluster-wide (RKE2 CIS profile, k3s hardened) is not
+  visible to the chart either. An installer without `get` on namespaces must
+  set the mode explicitly too (the lookup fails the install; an explicit mode
+  skips it). An installer with namespace rights only (a RoleBinding to
+  `admin`) cannot create the chart's ClusterRoles in any mode: it installs
+  with `rbac.create=false` and `nodeCollector.rbac.create=false`, and a
+  cluster admin grants the ServiceAccounts.
+- **Node collector settings** (`nodeCollector.*`, see `values.yaml`):
+  `kubeletStats.endpoint` (IPv6 single-stack: `https://[${env:K8S_NODE_IP}]:10250`),
+  `kubeletStats.insecureSkipVerify` (default `true`: kubelet serving
+  certificates are self-signed on kubeadm, kind and minikube) and `caFile`,
+  `kubeletStats.volumes.enabled` (PVC fill metrics; `nodes/pods` RBAC, or
+  `rbac.kubeletProxy` before Kubernetes 1.33), `logs.excludeNamespaces`,
+  `logs.maxLogSize`, `logs.checkpoints`, `logs.dockerContainers` (cri-dockerd
+  nodes), `seLinuxType` (`spc_t` on SELinux-enforcing nodes; only set while the pod mounts hostPath volumes), `resources`,
+  `gomemlimit`, `exporter.queueSizeBytes`, `existingConfigMap`, and the usual
+  scheduling knobs (default: every taint tolerated, Linux nodes, EKS Fargate
+  and AKS virtual nodes excluded).
+- **Helm chart: `openshift.enabled`.** A SecurityContextConstraints for the node
+  collector when it mounts hostPath volumes (mode `full` with host metrics or
+  pod logs: any uid, SELinux `spc_t`; not privileged, no host namespaces or
+  capabilities), no fixed uid/gid/fsGroup on the agent,
+  Loki, Tempo and kubelet-only node collector pods (the default `restricted-v2`
+  SCC assigns them), `k8s_cluster` `distribution: openshift` and the
+  `clusterresourcequotas` RBAC it needs. The bundled VictoriaMetrics adapts by
+  itself on a live install (offline renders: set
+  `global.compatibility.openshift.adaptSecurityContext=force`).
+- **Helm chart: optional `networkPolicy`** for the agent pod's OTLP (and Loki
+  push) ports; the release's node collectors are always admitted.
+  `networkPolicy.otlpFrom` (default: every pod in every namespace) and
+  `networkPolicy.otlpFromCIDRs` (`ipBlock` ranges for edges, hosts and
+  load-balancer traffic, which no pod selector matches).
+- `k8s-install.sh --no-node-collector` and `--node-collector-mode`. Without
+  them the installer labels the namespace Pod Security `privileged` **only if
+  it created the namespace itself**; an existing namespace is never relabelled
+  (a level set there, or a cluster-wide default, is left alone and the node
+  collector may run kubelet-only). It refuses `default` and `kube-*`, and stops
+  with a clear message when it may not create the namespace, or may not
+  create ClusterRoles or ClusterRoleBindings (`kubectl auth can-i`).
+  `--no-rbac` installs without them (`rbac.create=false`,
+  `nodeCollector.rbac.create=false`) once a cluster admin has granted their
+  rules; when the installer may not even read the namespace, it then installs
+  without `--create-namespace` and with the node collector in `kubeletOnly`
+  (unless a mode is given).
+- `k8s-install.sh` takes the agent key from `LEANSIGNAL_AGENT_KEY` (or
+  `--agent-key`) and hands it to helm in a temporary values file readable only
+  by the user and removed on exit, or uses an existing Secret
+  (`--agent-key-secret NAME`). The key is no longer on helm's command line,
+  where `ps` showed it, nor in the `+ helm …` line the script prints.
+- **Helm chart: `clusterName`**, stamped as the `k8s.cluster.name` resource
+  attribute (label `k8s_cluster_name`, also a Loki stream label). Empty, it
+  defaults to `leansignal.agentName` (characters other than letters, digits,
+  `.`, `_`, `-` become `-`), else the release name — it is never empty. A
+  central agent stamps it on what it produces itself (`k8s_cluster`, its own
+  telemetry, the local-store scrapes) and on OTLP that arrives without a
+  cluster name from senders that are not LeanSignal agents (apps, plain
+  OpenTelemetry Collectors, even outside the cluster): data forwarded by edge
+  agents keeps its own cluster name, or none for hosts, instead of being
+  relabelled with the central's. An edge release stamps
+  it on everything it forwards (it only receives from its own cluster).
+  `k8s-install.sh --cluster-name`; names must be up to 63 letters, digits,
+  `.`, `_` or `-`.
+- **Helm chart: `k8s_cluster` reports node allocatable resources and pressure
+  conditions** — `k8s_node_allocatable_{cpu,memory_bytes,ephemeral_storage_bytes,pods}`
+  and `k8s_node_condition_{ready,memory_pressure,disk_pressure,pid_pressure}`
+  (`receivers.k8sCluster.allocatableTypes` / `nodeConditions`; the receiver's
+  own defaults are none and Ready only), so utilisation can be shown against
+  what pods may use. `receivers.k8sCluster.collectionInterval` (30s).
+
+### Changed
+- **Helm chart: ClusterRole and ClusterRoleBinding names carry the release
+  namespace** (`<namespace>-<release>-leansignal-agent`, and `…-node` for the
+  node collector), like the OpenShift SCC already did. Before, a second
+  release with the same name in another namespace — e.g. an edge release next
+  to its central — failed to install: `ClusterRole
+  "leansignal-agent-leansignal-agent" … exists and cannot be imported into
+  the current release`.
+- **Helm chart 0.10.0: the agent no longer runs `kubeletstats` while the node
+  collector is enabled** (it would collect its own node twice), and its
+  ClusterRole drops `nodes/stats` then. `receivers.kubeletStats` only applies
+  with `nodeCollector.enabled=false`.
+- **Upgrading the chart: use `--reset-then-reuse-values`** (Helm >= 3.14) or
+  `-f values.yaml` — see the upgrade notes below.
+- `values-example.yaml` is rewritten for this version: tenant, an existing key
+  Secret, `clusterName` and the node collector, instead of the pinned
+  `leansignal.endpoint` / `dataplane.endpoint` hosts.
+- **Helm chart: `k8s_cluster` no longer stamps `container.id`.** It changes on
+  every container restart, so `k8s_container_restarts` and the other container
+  series split into one series per container instance; namespace, pod and
+  container name identify the container.
+- **Helm chart: self-telemetry keeps one `service.instance.id` across
+  restarts** — the node name on the node collectors, the agent name
+  (`leansignal_agent_name`) on the agent with `replicaCount: 1`. It was a new
+  random id on every start, so each restart opened new `otelcol_*` series
+  (the `instance` label) and a new Loki stream (`service_instance_id`). A
+  one-time change of those label values on upgrade.
+- **Helm chart: the agent's default `leansignal_agent_name` is the cluster
+  name** (was the node name, which changed whenever the pod moved, and now
+  names that node's collector as `<cluster>/<node>`), and its
+  `host_name` is pinned to the cluster name (was the pod name, which changed on
+  every rollout and re-keyed every `k8s_cluster` series). Installs that set
+  `leansignal.agentName` (e.g. through `k8s-install.sh`) keep their agent name.
+  Either way this is a one-time series identity change for `host_name` (and
+  `leansignal_agent_name` where it was the node name): adjust alerts or
+  dashboards that filter on the old values.
+- **Helm chart: an edge release keeps the identity of the data it forwards.**
+  Its `resource` processor used `upsert` for `leansignal.agent.name` and
+  `leansignal.mode`, overwriting what another collector forwarding through it
+  had stamped; it now uses `insert`, like the central (for its own data the
+  two are equivalent).
+
+### Fixed
+- **Agents stop in seconds instead of ~30-40 s.** At shutdown the loopback OTLP
+  receiver closes before the agent's own metrics and logs are flushed to it,
+  and that final flush retried with the default timeouts. Pods were SIGKILLed
+  after the 30 s grace period on every rollout, `docker compose stop` (10 s)
+  always ended in a SIGKILL, and a host agent took 40 s to exit. The loopback
+  telemetry exporters in the chart and in `config/*.yaml` and
+  `deploy/docker/agent-config.yaml` now have `timeout: 2000` (ms): 6-7 s.
+  Hand-managed configs: add `timeout: 2000` under each
+  `endpoint: http://127.0.0.1:4317` in `service.telemetry`.
+- **Helm chart: a node collector restarted during an agent outage no longer
+  loses what it had read.** Its export buffer was in memory while the log read
+  offsets on the node had already moved past those lines, so a node collector
+  restart (rollout, eviction, OOM) while the agent was unreachable lost every
+  line read since the outage began — 35 of 35 lines in a 60 s outage on kind.
+  In mode `full` the buffer is now on the node next to the offsets
+  (`sending_queue.storage: file_storage/filelog`); the same test lost none. The
+  checkpoint directory holds the buffer files too (about 1 MB; they do not
+  shrink after an outage).
+- **Release archives contain `config/agent-config.example.yaml` and
+  `config/agent-config.edge.yaml` again.** Both were mapped to `dst: config`,
+  which GoReleaser reads as a file name: the archives had one file called
+  `config` (the example config) and no edge template. `install.sh` and
+  `upgrade.sh` were not affected (they use the bundle, or only the binary).
+- **Node collectors and edge agents no longer drop data when the central agent
+  is away for more than 5 minutes.** Their `otlp/central` exporter gave up on a
+  request after the default 5 min of retries, so the batches in flight when the
+  agent went away (about the first 10 s of data) were dropped. It now retries
+  until the agent is back; the byte-capped queue (32 MB per node by default)
+  bounds what is held. Hand-managed edge configs: set
+  `retry_on_failure.max_elapsed_time: 0` on `otlp/central`.
+- **Helm chart: the agent Service no longer sends OTLP/HTTP to the local
+  Tempo.** Its selector was only `app.kubernetes.io/name` + `instance`, which
+  the bundled Tempo pod carries too, and Tempo names its OTLP ingest port
+  `otlp-http` — so the Service's `:4318` endpoints included the Tempo pod. About
+  half of in-cluster OTLP/HTTP requests went straight to Tempo: metrics and logs
+  were rejected (Tempo takes only traces) and spans skipped the agent entirely
+  (never indexed, never forwarded when demanded). The collector pods now carry
+  `app.kubernetes.io/component: agent` and the Service selects on it. The
+  Deployment's own selector is unchanged (it is immutable). **On upgrade the
+  Service has no endpoints for a few seconds**, until the new pod is ready;
+  OTLP clients retry. The chart's NOTES and the docs now select the collector
+  pod by that label for `kubectl logs`, since `logs deploy/…` could also land on
+  the Loki or Tempo pod.
+- **Helm chart: the agent's ClusterRole no longer grants `nodes/proxy`.** No
+  receiver the chart configures uses it — `kubeletstats` reads
+  `/stats/summary`, which needs only `nodes/stats` — yet it opens the whole
+  kubelet API to the agent's ServiceAccount, including exec/attach into any pod
+  on the node, and GKE Autopilot does not allow granting it at all. If a
+  hand-managed config enables `kubeletstats` options that call the kubelet's
+  `/pods` endpoint (`extra_metadata_labels`, the `*_utilization` metrics),
+  grant `nodes/proxy` yourself.
+- **Helm chart: edge mode no longer requires an agent key.** An edge release
+  only forwards OTLP to its central agent — no control channel, no tenant
+  ingest — and its config never reads the key, yet the chart rendered the key
+  Secret unconditionally, so `helm install` without one failed with
+  `execution error at (…/secret.yaml:10:16): Set leansignal.agentKey.value or
+  leansignal.agentKey.existingSecret`. In edge mode the Secret and the
+  `LEANSIGNAL_AGENT_KEY` env var are now rendered only if a key is given;
+  central mode still requires one. `k8s-install.sh` accepts `--central-url`
+  without `--agent-key` accordingly. (The host installers are unchanged.)
+- **Edge mode no longer loses its own logs and traces** (Helm chart and the
+  host edge config). An edge agent exports its self-telemetry — metrics, logs
+  and spans — to its own loopback OTLP receiver, but its config had only a
+  metrics pipeline, so the receiver answered `Unimplemented … LogsService` /
+  `TraceService`: the edge's logs never reached the central agent (only stderr),
+  and neither did OTLP logs or traces sent to the edge by apps. Edge mode now
+  has `logs/all` and `traces/all` pipelines forwarding to the central agent
+  (on Helm gated by `logs.enabled` / `traces.enabled`, which now mean "forward"
+  in edge mode). The chart also stops exporting self-telemetry logs/traces
+  when no pipeline takes them (e.g. a central with `logs.enabled=false`), so
+  those logs go to stderr only instead of failing every batch. **Upgrading an
+  edge** starts shipping its logs and spans to the central: if the central runs
+  with `logs.enabled=false` (or `traces.enabled=false`), set the same on the
+  edge release, or the central refuses every batch.
+- **Batches forwarded by an edge agent are no longer dropped for exceeding
+  4 MiB.** The central agent's OTLP/gRPC receiver ran gRPC's default 4 MiB
+  message limit, while an edge's `otlp/central` exporter sent whatever its
+  `batch` processor produced — a burst of log lines easily makes a 5-10 MB
+  request. The central answered `ResourceExhausted: received message larger
+  than max`, which is not retryable, so the whole batch was lost. The central
+  now accepts 16 MiB (Helm: `receivers.otlp.maxRecvMsgSizeMiB`, default 16;
+  host and docker-compose central configs likewise), and edge exporters (Helm
+  edge mode and the host edge config) use byte-sized queue batching capped at
+  ~3 MB per request — under the old 4 MiB default, so an upgraded edge also
+  works against a central that has not been upgraded. Hand-managed configs:
+  add `max_recv_msg_size_mib: 16` to the central's `otlp` gRPC protocol.
+
+### Upgrade notes (Helm chart 0.9.x → 0.10)
+- **The agent's ClusterRole and ClusterRoleBinding are renamed** to
+  `<namespace>-<release>-leansignal-agent` (were `<release>-leansignal-agent`;
+  the node collector's are `<namespace>-<release>-leansignal-agent-node`).
+  Helm creates the new objects and deletes the old ones in the same upgrade;
+  update anything that refers to the old names (policy exceptions, audit
+  rules, GitOps ignore lists).
+- **Command:** `helm upgrade … --reset-then-reuse-values` (Helm >= 3.14) or
+  `-f values.yaml`. Plain `--reuse-values` reuses the old chart's defaults,
+  which have no `nodeCollector` block: the node collector stays off and the
+  agent keeps the single-node `kubeletstats` (`--set nodeCollector.enabled=true`
+  then fills in the defaults). To keep 0.9's behaviour on purpose:
+  `--set nodeCollector.enabled=false`.
+- **Pod Security:** for host metrics and pod logs, label the namespace
+  `pod-security.kubernetes.io/enforce=privileged` before upgrading; a namespace
+  enforcing `baseline`/`restricted` gets the node collector kubelet-only (the
+  install notes say so). GitOps (Argo CD, Flux): set `nodeCollector.mode`
+  explicitly.
+- **Set `clusterName`** in the same upgrade (else `leansignal.agentName`, then
+  the release name).
+- **Remove what you ran yourself for the same data.** A `hostmetrics` or
+  `filelog` DaemonSet deployed per the Host Metrics or Logs docs, or
+  promtail/Alloy shipping pod logs to the agent's Loki push port, now
+  duplicates the node collector — every node's metrics and every pod log line
+  would arrive twice. Remove it, or set `nodeCollector.hostMetrics.enabled=false`
+  / `nodeCollector.logs.enabled=false`. **Every pod log of the cluster** (except
+  `kube-system`) now goes through the agent into the local Loki, and to
+  LeanSignal when demanded: size the agent and `localLoki` accordingly.
+- **Identity changes once** (see Changed): `host_name` and, without
+  `leansignal.agentName`, `leansignal_agent_name` of the agent; `container_id`
+  gone from `k8s_cluster` series; `k8s_cluster_name` everywhere; kubelet series
+  come from the node collectors (`leansignal_mode="edge"`, `host_name=<node>`)
+  and pod/container ones gain `k8s_node_name` and the workload name, so every
+  kubelet series starts over. Adjust alerts and saved queries that filter on
+  the old values.
+- **Edge releases** can be upgraded before or after their central (they now cap
+  batches at ~3 MB, under the old 4 MiB limit). After the upgrade they run node
+  collectors too (label their namespace), so **every pod log line of that
+  cluster crosses to the central** — trim with `nodeCollector.logs.excludeNamespaces` or set
+  `nodeCollector.logs.enabled=false`. They also forward their logs and traces
+  now: if the central runs with `logs.enabled=false` / `traces.enabled=false`,
+  set the same on the edge, or the central refuses every batch. An edge release
+  in the central's own cluster must set `nodeCollector.enabled=false`,
+  `receivers.k8sCluster.enabled=false` and `receivers.kubeletStats.enabled=false`
+  (else the cluster is collected twice: every `k8s_cluster` series, and the
+  edge's own node through its legacy kubelet scrape), keep the central's
+  `clusterName` and set its own `leansignal.agentName`. Data from edges still on 0.9
+  carries no cluster name; the central does not stamp its own on it. **Give
+  each edge its own `clusterName`** (or `leansignal.agentName`): without
+  either it is the release name — with the usual `leansignal-agent` the same
+  as the central's, so the two clusters merge in the Kubernetes integration and
+  both agents share one `leansignal_agent_name` (up to 0.9 they defaulted to
+  their node names). The install notes warn about it.
+- **`config.existingConfigMap` / `config.writable`:** the agent's config does not
+  follow the chart (a writable config was seeded once; delete `config.yaml`
+  from its volume and restart to re-seed it). Edit it to: accept OTLP metrics
+  **and** logs (`otlp` in `metrics/all` and `logs/all`, else set
+  `nodeCollector.logs.enabled=false`); set `max_recv_msg_size_mib: 16` on the
+  `otlp` gRPC protocol; remove `kubeletstats` (the agent's node would be counted
+  twice); give `k8s_cluster` `allocatable_types_to_report`,
+  `node_conditions_to_report` and `resource_attributes.container.id.enabled:
+  false`; and stamp `k8s.cluster.name` on the agent's own data. The install
+  notes list the same.
+
 ## [0.9.0] - 2026-09-10
 ### Changed
 - **A host install now runs a single configuration file.** The installer used to

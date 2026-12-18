@@ -29,6 +29,7 @@ can read your private full-fidelity stores without them ever being exposed.
 
 ### Developers & maintainers
 - [Development guide](development.md) — branching, PRs, local loop, conventions
+- [End-to-end test on kind](dev-kind.md) — the Helm chart in a local kind cluster against stubbed LeanSignal services
 - [Releasing](releasing.md) — the tag-driven release process
 
 See the repository [README](../README.md) for a quick start.

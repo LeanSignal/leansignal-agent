@@ -8,7 +8,7 @@ metadata:
 spec:
   type: {{ .Values.service.type }}
   selector:
-    {{- include "leansignal-agent.selectorLabels" . | nindent 4 }}
+    {{- include "leansignal-agent.agentSelectorLabels" . | nindent 4 }}
   ports:
     - name: otlp-grpc
       port: {{ .Values.service.otlpGRPCPort }}

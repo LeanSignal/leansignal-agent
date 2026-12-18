@@ -29,7 +29,7 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
       labels:
-        {{- include "leansignal-agent.selectorLabels" . | nindent 8 }}
+        {{- include "leansignal-agent.agentSelectorLabels" . | nindent 8 }}
     spec:
       serviceAccountName: {{ include "leansignal-agent.serviceAccountName" . }}
       {{- with .Values.pullSecrets }}
@@ -43,9 +43,9 @@ spec:
       {{- if .Values.config.writable }}
       {{- $_ := set $podSec "fsGroup" .Values.config.fsGroup }}
       {{- end }}
-      {{- with $podSec }}
+      {{- with include "leansignal-agent.podSecurityContext" (dict "ctx" . "sc" $podSec) }}
       securityContext:
-        {{- toYaml . | nindent 8 }}
+        {{- . | nindent 8 }}
       {{- end }}
       {{- if .Values.config.writable }}
       initContainers:
@@ -65,7 +65,9 @@ spec:
           # Security Admission namespace, which forbids root outright.
           securityContext:
             runAsNonRoot: true
+            {{- if not (include "leansignal-agent.openshift" .) }}
             runAsUser: {{ .Values.config.fsGroup }}
+            {{- end }}
             allowPrivilegeEscalation: false
             capabilities:
               drop: [ALL]
@@ -113,15 +115,14 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
-            # agent_name label source: explicit value, else the node name.
+            # leansignal_agent_name: leansignal.agentName, else the cluster name.
             - name: LEANSIGNAL_AGENT_NAME
-              {{- if .Values.leansignal.agentName }}
-              value: {{ .Values.leansignal.agentName | quote }}
-              {{- else }}
-              valueFrom:
-                fieldRef:
-                  fieldPath: spec.nodeName
-              {{- end }}
+              value: {{ include "leansignal-agent.centralAgentName" . | quote }}
+            # A stable host.name (the env detector runs before the system one,
+            # which would report the POD name - new on every rollout, re-keying
+            # every k8s_cluster series). Only fills in data without a host.name.
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: {{ printf "host.name=%s" (include "leansignal-agent.clusterName" .) | quote }}
             # The backend hosts are resolved by the ${leansignal:...} config
             # provider from the tenant slug. It calls control-center's
             # /resolve_tenant at startup to learn the region, UNLESS a region is
@@ -163,11 +164,15 @@ spec:
             # Edge mode only (empty in central mode): the central agent's OTLP endpoint.
             - name: CENTRAL_AGENT_GRPC_URL
               value: {{ .Values.leansignal.centralAgentGrpcUrl | quote }}
+            {{- /* Mirrors secret.yaml: an edge release without a key has no
+                   Secret to reference (its config never reads the key). */}}
+            {{- if or (eq (include "leansignal-agent.mode" .) "central") .Values.leansignal.agentKey.value .Values.leansignal.agentKey.existingSecret }}
             - name: LEANSIGNAL_AGENT_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ include "leansignal-agent.agentKeySecretName" . }}
                   key: {{ .Values.leansignal.agentKey.existingSecretKey | default "agent-key" }}
+            {{- end }}
           livenessProbe:
             httpGet: { path: /, port: health }
             initialDelaySeconds: 10

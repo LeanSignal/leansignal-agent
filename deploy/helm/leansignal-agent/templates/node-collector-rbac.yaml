@@ -1,0 +1,71 @@
+{{- if include "leansignal-agent.nodeCollector.enabled" . }}
+{{- $nc := include "leansignal-agent.nodeCollector.values" . | fromYaml }}
+{{- $roleName := include "leansignal-agent.nodeCollector.clusterRoleName" . }}
+{{- if $nc.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "leansignal-agent.nodeCollector.serviceAccountName" . }}
+  labels:
+    {{- include "leansignal-agent.nodeCollector.labels" . | nindent 4 }}
+{{- end }}
+{{- if $nc.rbac.create }}
+---
+# The node collector's own, minimal role: no Secrets, no agent key, nothing
+# the agent's ClusterRole grants for k8s_cluster.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $roleName }}
+  labels:
+    {{- include "leansignal-agent.nodeCollector.labels" . | nindent 4 }}
+rules:
+  {{- if $nc.kubeletStats.enabled }}
+  # kubeletstats: GET /stats/summary on the node's kubelet.
+  - apiGroups: [""]
+    resources: [nodes/stats]
+    verbs: [get]
+  {{- if $nc.kubeletStats.volumes.enabled }}
+  # Volume metadata comes from the kubelet's /pods (nodes/pods since
+  # Kubernetes 1.33, KubeletFineGrainedAuthz).
+  - apiGroups: [""]
+    resources: [nodes/pods]
+    verbs: [get]
+  {{- if $nc.rbac.kubeletProxy }}
+  # /pods before 1.33. Also allows exec into every container on the node.
+  - apiGroups: [""]
+    resources: [nodes/proxy]
+    verbs: [get]
+  {{- end }}
+  {{- end }}
+  {{- end }}
+  {{- if $nc.k8sAttributes.enabled }}
+  # k8sattributes watches this node's pods only. Deployment and CronJob names
+  # are derived from the ReplicaSet and Job names, so no replicasets/jobs watch.
+  - apiGroups: [""]
+    resources: [pods, namespaces]
+    verbs: [get, list, watch]
+  {{- end }}
+  {{- if and (include "leansignal-agent.openshift" .) (include "leansignal-agent.nodeCollector.needsHostPath" .) }}
+  - apiGroups: [security.openshift.io]
+    resources: [securitycontextconstraints]
+    resourceNames: [{{ include "leansignal-agent.nodeCollector.sccName" . }}]
+    verbs: [use]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $roleName }}
+  labels:
+    {{- include "leansignal-agent.nodeCollector.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $roleName }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "leansignal-agent.nodeCollector.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- end }}

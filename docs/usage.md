@@ -27,8 +27,9 @@ and traces:
 
 Point any OpenTelemetry SDK or collector at `http://<agent-host>:4318` (or
 `:4317` for gRPC). On Kubernetes, use the in-cluster service
-`leansignal-agent.<namespace>.svc:4317`. Host and Kubernetes node metrics are
-collected automatically (hostmetrics / kubeletstats / k8s_cluster). Already
+`<release>-leansignal-agent.<namespace>.svc:4317`. Host and Kubernetes node metrics are
+collected automatically (hostmetrics / kubeletstats / k8s_cluster; on Kubernetes
+the chart's node collector also ships every container's logs). Already
 running a Loki-style log shipper (promtail, Grafana Alloy)? Point it at the `loki`
 push receiver on `:3500` (HTTP) / `:3600` (gRPC) instead of re-instrumenting. See
 [Connecting telemetry sources](data-sources.md) for the full list.
@@ -95,7 +96,7 @@ cost under control while the local stores keep full fidelity.
   - Linux: `journalctl -u leansignal-agent -f`
   - macOS: `tail -f /usr/local/var/log/leansignal-agent/agent.log`
   - Windows: Event Log / service status (`Get-Service LeanSignalAgent`)
-  - Kubernetes: `kubectl logs deploy/leansignal-agent -f`
+  - Kubernetes: `kubectl logs -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=agent -f`
 - A connected agent logs periodic pings and index sync counts.
 
 ## Troubleshooting

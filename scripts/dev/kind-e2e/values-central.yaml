@@ -1,0 +1,24 @@
+# Central release for scripts/dev/kind-e2e.sh. EVERY LeanSignal endpoint is
+# pinned to the stubs in namespace ls-stubs (stubs.yaml), so the agent never
+# resolves or dials *.leansignal.io. The script adds image.*, clusterName and
+# the agent key with --set.
+leansignal:
+  tenant: e2e
+  domain: stub.invalid                               # pinned region: no control-center lookup
+  ccUrl: http://cc.ls-stubs.svc.cluster.local        # canary: must never be called
+  mode: central
+  endpoint: control.ls-stubs.svc.cluster.local:9090  # control stub, plaintext h2c
+  insecure: true
+dataplane:
+  endpoint: http://metrics-ingest.ls-stubs.svc.cluster.local
+logs:
+  tenantEndpoint: http://logs-ingest.ls-stubs.svc.cluster.local
+traces:
+  tenantEndpoint: http://traces-ingest.ls-stubs.svc.cluster.local
+victoria-metrics-single:
+  server:
+    persistentVolume:
+      size: 2Gi
+resources:
+  requests: { cpu: 100m, memory: 256Mi }
+  limits: { cpu: "1", memory: 1Gi }

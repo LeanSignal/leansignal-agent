@@ -49,10 +49,13 @@ archives:
       - LICENSE
       - NOTICE
       - README.md
+      # A dst names the file itself when src is a single file: both entries
+      # with dst "config" made one file called "config" and dropped the edge
+      # template ("file 'config' already exists in archive ... will be ignored").
       - src: config/agent-config.example.yaml
-        dst: config
+        dst: config/agent-config.example.yaml
       - src: config/agent-config.edge.yaml
-        dst: config
+        dst: config/agent-config.edge.yaml
       - src: scripts/install/service-templates/*
         dst: service-templates
 

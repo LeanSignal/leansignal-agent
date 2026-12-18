@@ -1,24 +1,132 @@
+{{- $edge := eq (include "leansignal-agent.mode" .) "edge" -}}
 LeanSignal Agent installed as {{ include "leansignal-agent.fullname" . }} in namespace {{ .Release.Namespace }}.
 
+{{ if $edge -}}
+Mode:           edge - forwarding to the central agent at {{ .Values.leansignal.centralAgentGrpcUrl | default "(unset - set leansignal.centralAgentGrpcUrl)" }}
+                (no tenant, agent key or local stores here; the central holds them)
+{{- else -}}
 Tenant:         {{ .Values.leansignal.tenant | default "(unset - set leansignal.tenant)" }}
 {{- if .Values.leansignal.domain }}
 Region:         {{ .Values.leansignal.domain }} (pinned; control-center lookup skipped)
 {{- else }}
 Region:         resolved from control-center at startup (GET /resolve_tenant)
 {{- end }}
+{{- if or .Values.leansignal.endpoint .Values.dataplane.endpoint .Values.logs.tenantEndpoint .Values.traces.tenantEndpoint }}
+Backend hosts:  pinned where set, else derived from the slug and region
+  control:      {{ .Values.leansignal.endpoint | default "<tenant>-grpc.<region>:443" }}
+  metrics:      {{ .Values.dataplane.endpoint | default "https://<tenant>-metrics-ingest.<region>" }}
+{{- if .Values.logs.enabled }}
+  logs:         {{ .Values.logs.tenantEndpoint | default "https://<tenant>-logs-ingest.<region>" }}
+{{- end }}
+{{- if .Values.traces.enabled }}
+  traces:       {{ .Values.traces.tenantEndpoint | default "https://<tenant>-traces-ingest.<region>" }}
+{{- end }}
+{{- else }}
 Backend hosts:  derived from the slug via ${leansignal:...} — <tenant>-grpc /
                 <tenant>-{metrics,logs,traces}-ingest.<region>
+{{- end }}
 Local VM:       {{ include "leansignal-agent.localVMEndpoint" . }}
+{{- end }}
 
 OTLP endpoints (in-cluster):
   grpc: {{ include "leansignal-agent.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.otlpGRPCPort }}
   http: {{ include "leansignal-agent.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.otlpHTTPPort }}
 
 Check status:
-  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "leansignal-agent.fullname" . }} -f
+  kubectl -n {{ .Release.Namespace }} logs -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=agent -f
 
-{{- if not (index .Values "victoria-metrics-single" "enabled") }}
+Cluster name:   {{ include "leansignal-agent.clusterName" . }}{{ if not .Values.clusterName }} (from {{ if .Values.leansignal.agentName }}leansignal.agentName{{ else }}the release name{{ end }}; set clusterName to choose){{ end }}
+                stamped as k8s_cluster_name on what this cluster produces.
+{{- if and $edge (not .Values.clusterName) (not .Values.leansignal.agentName) }}
+
+WARNING: no clusterName set, so this cluster is named after the release -
+the same name as every other cluster whose release has this name, the
+central's own cluster included when it is installed the same way. Their
+nodes, pods and logs then merge in the Kubernetes integration, and this
+release's agent shares their leansignal_agent_name. Give each cluster its
+own name: helm upgrade ... --set clusterName=<name>
+{{- end }}
+
+{{- if and (not $edge) (not (index .Values "victoria-metrics-single" "enabled")) (not .Values.localVM.writeEndpoint) }}
 
 NOTE: the bundled local VictoriaMetrics is disabled. Either enable it
 (victoria-metrics-single.enabled=true) or point localVM.writeEndpoint at your own.
+{{- end }}
+{{- if include "leansignal-agent.nodeCollector.enabled" . }}
+{{- $nc := include "leansignal-agent.nodeCollector.values" . | fromYaml }}
+{{- $mode := include "leansignal-agent.nodeCollector.mode" . }}
+{{- /* The lookup only in mode auto: it fails the whole install when the
+       installer may not get namespaces, and an explicit mode is the way out. */}}
+{{- $psa := "" }}
+{{- if eq ($nc.mode | default "auto") "auto" }}
+{{- $psa = include "leansignal-agent.nodeCollector.psaLevel" . }}
+{{- end }}
+{{- $ds := include "leansignal-agent.nodeCollector.fullname" . }}
+
+Node collector: DaemonSet {{ $ds }} (one pod per Linux node), mode {{ $mode }}{{ if eq ($nc.mode | default "auto") "auto" }} (auto){{ end }}
+                kubeletstats={{ $nc.kubeletStats.enabled }} hostmetrics={{ include "leansignal-agent.nodeCollector.hostMetricsOn" . | default "false" }} pod-logs={{ include "leansignal-agent.nodeCollector.logsOn" . | default "false" }} k8sattributes={{ $nc.k8sAttributes.enabled }}
+                forwards to {{ include "leansignal-agent.otlpServiceEndpoint" . }} - no agent key, no control channel.
+  kubectl -n {{ .Release.Namespace }} rollout status ds/{{ $ds }}
+  kubectl -n {{ .Release.Namespace }} logs -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=node-collector --prefix --tail=20
+{{- if and (eq ($nc.mode | default "auto") "auto") (eq $mode "kubeletOnly") }}
+
+WARNING: namespace {{ .Release.Namespace }} enforces Pod Security "{{ $psa }}", so the node
+collector runs KUBELET-ONLY: node, pod and container metrics from the kubelet,
+but NO host metrics and NO pod logs (both need read-only hostPath volumes,
+which only the "privileged" level admits). To collect them, either
+  - allow it in this namespace (the agent pods themselves stay restricted):
+      kubectl label ns {{ .Release.Namespace }} pod-security.kubernetes.io/enforce=privileged --overwrite
+    and run the same helm upgrade again (mode auto then picks full),
+  - or install this chart into a dedicated namespace labelled privileged
+    (one release per cluster runs the node collector).
+To keep this deliberately, set nodeCollector.mode=kubeletOnly.
+{{- else if eq $mode "full" }}
+{{- if include "leansignal-agent.nodeCollector.needsHostPath" . }}
+
+The node collector mounts read-only hostPath volumes, so the namespace must
+allow Pod Security "privileged".
+{{- if eq ($nc.mode | default "auto") "auto" }}
+{{- if eq $psa "" }}
+Mode auto could not read the namespace's labels (a new namespace, or an
+offline render such as helm template or Argo CD) and assumed full.
+{{- end }}
+A Pod Security default set cluster-wide (RKE2 CIS profile, k3s hardened) is
+invisible to the chart, and rejects these pods.
+{{- end }}
+If UP-TO-DATE stays below DESIRED (READY 0 on a first install; on an upgrade
+one node loses its collector and the rollout stops there):
+  kubectl -n {{ .Release.Namespace }} get events --field-selector reason=FailedCreate
+then label the namespace privileged or set nodeCollector.mode=kubeletOnly.
+{{- end }}
+{{- end }}
+{{- else if not (hasKey .Values "nodeCollector") }}
+
+NOTE: no node collector - these values have no nodeCollector block at all,
+which is what `helm upgrade --reuse-values` from chart 0.9.x leaves (it keeps
+the old chart's defaults).{{ if include "leansignal-agent.legacyKubeletStats" . }} The agent keeps scraping only its own node's
+kubelet.{{ end }} For the per-node collector, upgrade again with
+--reset-then-reuse-values (Helm >= 3.14) or -f values.yaml.
+{{- end }}
+{{- /* Outside the node collector block: the k8s_cluster and cluster-name items
+       apply without it too (nodeCollector.enabled=false, or a --reuse-values
+       upgrade from 0.9 that has no nodeCollector block). */}}
+{{- if or .Values.config.existingConfigMap .Values.config.writable }}
+
+WARNING: the agent's config is not chart-managed (config.existingConfigMap /
+config.writable), so this upgrade's config changes do not reach it. Make sure it
+{{- if include "leansignal-agent.nodeCollector.enabled" . }}
+  - accepts OTLP metrics AND logs from the node collectors: otlp in the
+    metrics/all and logs/all pipelines (else set nodeCollector.logs.enabled=false),
+  - has no kubeletstats receiver (the node collectors scrape every kubelet;
+    the agent's own node would be counted twice),
+{{- end }}
+  - sets max_recv_msg_size_mib: 16 on the otlp gRPC protocol,
+  - configures k8s_cluster with allocatable_types_to_report,
+    node_conditions_to_report and container.id disabled,
+  - stamps k8s.cluster.name on {{ if $edge }}everything it forwards{{ else }}its own data{{ end }}.
+{{- end }}
+{{- if and (not (include "leansignal-agent.openshift" .)) (.Capabilities.APIVersions.Has "security.openshift.io/v1") }}
+
+NOTE: this looks like OpenShift - set openshift.enabled=true (SCC for the node
+collector, no fixed uids on the agent, Loki and Tempo pods).
 {{- end }}

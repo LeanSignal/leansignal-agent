@@ -63,8 +63,21 @@ Bump the chart's `appVersion` (the agent image) and upgrade — the bundled
 VictoriaMetrics StatefulSet + PVC are untouched:
 ```bash
 helm upgrade leansignal-agent oci://ghcr.io/leansignal/charts/leansignal-agent \
-  --version <chart-version> --reuse-values
+  -n leansignal --version <chart-version> --reset-then-reuse-values
 ```
+`--reset-then-reuse-values` (Helm >= 3.14) keeps your values on top of the
+**new** chart's defaults; plain `--reuse-values` keeps the old chart's defaults
+too, so whatever a new version adds stays missing. Chart **0.10** adds the
+per-node collector (kubelet and host metrics, pod logs): label the namespace
+Pod Security `privileged` before upgrading if you want host metrics and pod
+logs, set `clusterName`, and remove any pod-log or `hostmetrics` DaemonSet you
+already run into the agent. Edge releases start forwarding their cluster's pod
+logs and need their own `clusterName` (by default it is the release name, often
+the same as the central's), and an agent config you own (`config.existingConfigMap` /
+`config.writable`) needs a few edits. The agent's ClusterRole and
+ClusterRoleBinding are renamed to `<namespace>-<release>-leansignal-agent`
+(Helm replaces them in the same upgrade). Details:
+[Install on Kubernetes → Upgrading from 0.9.x to 0.10](install-kubernetes.md#upgrading-from-09x-to-010).
 
 ---
 
@@ -166,7 +179,9 @@ victoria-metrics --version
 # or, from the running store:
 curl -s http://127.0.0.1:8428/metrics | grep vm_app_version
 ```
-On Kubernetes: `kubectl exec deploy/leansignal-agent -- leansignal-agent --version`.
+On Kubernetes (the label selector, because `deploy/…` can land on the Loki or
+Tempo pod; the full path, because the distroless image has `/` off its `PATH`):
+`kubectl -n leansignal exec "$(kubectl -n leansignal get pod -o name -l app.kubernetes.io/instance=leansignal-agent,app.kubernetes.io/component=agent | head -1)" -- /leansignal-agent --version`.
 
 On Linux, the co-located Loki and Tempo run the versions pinned by the
 `LOKI_VERSION` / `TEMPO_VERSION` files (currently `3.5.12` / `2.7.1`).

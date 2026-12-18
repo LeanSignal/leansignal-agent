@@ -81,6 +81,26 @@ exporters:
       insecure: true
     retry_on_failure:
       enabled: true
+      # Retry until the agent is back: the default gives up on a request
+      # after 5 min, which dropped the batches in flight when the agent
+      # went away (about the first 10 s of data) on any longer outage.
+      # The byte-capped queue below bounds what is held meanwhile.
+      max_elapsed_time: 0
+    # Cap each request at ~3 MB of proto bytes, under gRPC's default 4 MiB
+    # receive limit: a central still running that default rejects bigger
+    # messages outright, and retrying cannot fix it. Bytes batching merges
+    # small requests and splits big ones to fit.
+    sending_queue:
+      enabled: true
+      sizer: bytes
+      queue_size: 32000000
+      batch:
+        # explicit sizer: on v0.141 the batch does NOT reliably inherit the
+        # queue's sizer (collector bug #14500, fixed in v0.145) - without
+        # this max_size would silently mean 3M ITEMS, i.e. no byte cap.
+        sizer: bytes
+        flush_timeout: 1s
+        max_size: 3000000
 
 service:
   extensions: [health_check]
@@ -90,14 +110,24 @@ service:
       receivers: [otlp, hostmetrics]
       processors: [resourcedetection, resource, batch]
       exporters: [otlp/central]
+    # Logs and spans - the agent's own (service.telemetry below) and OTLP from
+    # local apps. Without these the loopback receiver rejected them with
+    # Unimplemented LogsService/TraceService and they were lost.
+    logs/all:
+      receivers: [otlp]
+      processors: [resourcedetection, resource, batch]
+      exporters: [otlp/central]
+    traces/all:
+      receivers: [otlp]
+      processors: [resourcedetection, resource, batch]
+      exporters: [otlp/central]
 
   telemetry:
     # SELF-MONITORING. The collector's OWN telemetry — metrics, logs AND traces —
     # is pushed via OTLP to the agent's own loopback OTLP receiver (127.0.0.1:4317).
-    # It then flows through the same */all pipelines as everything else: written in
-    # full to the local store (queryable via "Available") and forwarded to the
-    # tenant only when demanded ("Stored"). The agent's own service.name is
-    # "leansignal-agent".
+    # It then flows through the same */all pipelines as everything else, i.e. on
+    # to the central agent, which stores and forwards it like its own. The
+    # agent's own service.name is "leansignal-agent".
     #
     # Logs ALSO keep going to stderr/journald (adding OTLP does not silence the
     # console). `metrics.level: detailed` adds the gRPC/HTTP latency histograms on
@@ -112,6 +142,7 @@ service:
               otlp:
                 protocol: grpc
                 endpoint: http://127.0.0.1:4317
+                timeout: 2000            # ms: the receiver above is gone at shutdown; without this the final flush retries ~30 s
     logs:
       level: info
       processors:
@@ -120,6 +151,7 @@ service:
               otlp:
                 protocol: grpc
                 endpoint: http://127.0.0.1:4317
+                timeout: 2000            # ms: the receiver above is gone at shutdown; without this the final flush retries ~30 s
     traces:
       processors:
         - batch:
@@ -127,3 +159,4 @@ service:
               otlp:
                 protocol: grpc
                 endpoint: http://127.0.0.1:4317
+                timeout: 2000            # ms: the receiver above is gone at shutdown; without this the final flush retries ~30 s

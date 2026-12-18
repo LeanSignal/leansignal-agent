@@ -2,6 +2,12 @@
 {{- $mode := include "leansignal-agent.mode" . }}
 {{- $logs := and .Values.logs.enabled (eq $mode "central") }}
 {{- $traces := and .Values.traces.enabled (eq $mode "central") }}
+{{- /* Edge mode forwards logs/traces (its own self-telemetry + OTLP from apps)
+       to the central agent as-is; it needs only the otlp receiver for that. */}}
+{{- $edgeLogs := and .Values.logs.enabled (eq $mode "edge") .Values.receivers.otlp.enabled }}
+{{- $edgeTraces := and .Values.traces.enabled (eq $mode "edge") .Values.receivers.otlp.enabled }}
+{{- $cluster := include "leansignal-agent.clusterName" . }}
+{{- $k8sc := .Values.receivers.k8sCluster }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -46,14 +52,32 @@ data:
         protocols:
           grpc:
             endpoint: 0.0.0.0:4317
+            # gRPC's default 4 MiB cap rejects - permanently, no retry - any
+            # larger batch an edge agent forwards (logs with big bodies easily
+            # exceed it). Edges also cap their own batches below 4 MiB
+            # (otlp/central), so either side alone is enough.
+            max_recv_msg_size_mib: {{ .Values.receivers.otlp.maxRecvMsgSizeMiB | default 16 }}
           http:
             endpoint: 0.0.0.0:4318
     {{- end }}
     {{- if .Values.receivers.k8sCluster.enabled }}
       k8s_cluster:
-        collection_interval: 30s
+        collection_interval: {{ $k8sc.collectionInterval | default "30s" }}
+        {{- /* hasKey: an explicit [] must stay [] (| default would refill it). */}}
+        allocatable_types_to_report: {{ ternary $k8sc.allocatableTypes (list "cpu" "memory" "ephemeral-storage" "pods") (hasKey $k8sc "allocatableTypes") | toJson }}
+        node_conditions_to_report: {{ ternary $k8sc.nodeConditions (list "Ready" "MemoryPressure" "DiskPressure" "PIDPressure") (hasKey $k8sc "nodeConditions") | toJson }}
+        {{- if include "leansignal-agent.openshift" . }}
+        distribution: openshift
+        {{- end }}
+        # container.id changes with every container restart, which split
+        # k8s_container_restarts into one series per container instance;
+        # namespace/pod/container name identify the container anyway.
+        resource_attributes:
+          container.id:
+            enabled: false
     {{- end }}
-    {{- if .Values.receivers.kubeletStats.enabled }}
+    {{- if include "leansignal-agent.legacyKubeletStats" . }}
+      # Legacy: this agent's own node only. Off while the node collector runs.
       kubeletstats:
         collection_interval: 15s
         auth_type: serviceAccount
@@ -125,18 +149,48 @@ data:
         system:
           hostname_sources: [os]
         override: false
-      # Stamp the operator-chosen agent name (Values.leansignal.agentName, else the
-      # node name) and the deployment mode. Promoted to the leansignal_agent_name / leansignal_mode labels.
-      # central uses insert (preserve identity edge agents already stamped on
-      # forwarded data); edge uses upsert (it is the origin stamping its own).
+      # Stamp the agent name (leansignal.agentName, else the cluster name) and
+      # the deployment mode, promoted to the leansignal_agent_name /
+      # leansignal_mode labels. insert, in both modes: data that already carries
+      # them was stamped by the collector that produced it - a node collector,
+      # or an edge agent forwarding through this one - and keeps that identity.
       resource:
         attributes:
           - key: leansignal.agent.name
             value: "${env:LEANSIGNAL_AGENT_NAME}"
-            action: {{ if eq $mode "central" }}insert{{ else }}upsert{{ end }}
+            action: insert
           - key: leansignal.mode
             value: {{ $mode }}
-            action: {{ if eq $mode "central" }}insert{{ else }}upsert{{ end }}
+            action: insert
+    {{- if eq $mode "edge" }}
+          # An edge release receives only from its own cluster (its node
+          # collectors stamp the name themselves; apps and its own telemetry
+          # get it here).
+          - key: k8s.cluster.name
+            value: {{ $cluster | quote }}
+            action: insert
+    {{- else }}
+      # The cluster name goes on what this agent produces itself (k8s_cluster,
+      # its own telemetry, local-store scrapes, apps in this cluster sending
+      # OTLP straight here) - recognisable by the leansignal.mode=central the
+      # resource processor just inserted. Data forwarded by edge agents and
+      # node collectors carries leansignal.mode=edge and its own cluster name
+      # (or none, for hosts): never relabel another cluster's data with ours.
+      transform/cluster_name:
+        error_mode: ignore
+        metric_statements:
+          - context: resource
+            statements:
+              - set(resource.attributes["k8s.cluster.name"], "{{ $cluster }}") where resource.attributes["k8s.cluster.name"] == nil and resource.attributes["leansignal.mode"] == "central"
+        log_statements:
+          - context: resource
+            statements:
+              - set(resource.attributes["k8s.cluster.name"], "{{ $cluster }}") where resource.attributes["k8s.cluster.name"] == nil and resource.attributes["leansignal.mode"] == "central"
+        trace_statements:
+          - context: resource
+            statements:
+              - set(resource.attributes["k8s.cluster.name"], "{{ $cluster }}") where resource.attributes["k8s.cluster.name"] == nil and resource.attributes["leansignal.mode"] == "central"
+    {{- end }}
       batch:
         send_batch_size: 5000
         timeout: 1s
@@ -290,6 +344,27 @@ data:
           insecure: true
         retry_on_failure:
           enabled: true
+          # Retry until the agent is back: the default gives up on a request
+          # after 5 min, which dropped the batches in flight when the agent
+          # went away (about the first 10 s of data) on any longer outage.
+          # The byte-capped queue below bounds what is held meanwhile.
+          max_elapsed_time: 0
+        # Cap each request at ~3 MB of proto bytes, under gRPC's default 4 MiB
+        # receive limit: a central that still runs that default (older chart,
+        # host install, hand-made config) rejects bigger messages outright, and
+        # retrying cannot fix it. Bytes batching merges small requests and
+        # splits big ones to fit.
+        sending_queue:
+          enabled: true
+          sizer: bytes
+          queue_size: 32000000
+          batch:
+            # explicit sizer: on v0.141 the batch does NOT reliably inherit the
+            # queue's sizer (collector bug #14500, fixed in v0.145) - without
+            # this max_size would silently mean 3M ITEMS, i.e. no byte cap.
+            sizer: bytes
+            flush_timeout: 1s
+            max_size: 3000000
     {{- end }}
 
     {{- if eq $mode "central" }}
@@ -315,7 +390,7 @@ data:
     {{- if eq $mode "central" }}
           # transform/component_ids sits BEFORE the tracker so the metric index
           # (reported up the control stream) also sees the collapsed IDs.
-          processors: [memory_limiter, transform/component_ids, resourcedetection, resource, leansignalmetrics_tracker, batch]
+          processors: [memory_limiter, transform/component_ids, resourcedetection, resource, transform/cluster_name, leansignalmetrics_tracker, batch]
           exporters: [prometheusremotewrite/local, forward/demand_filter]
         metrics/filtered:
           receivers: [forward/demand_filter]
@@ -325,7 +400,7 @@ data:
         # Everything: written to the local Loki in full, and forwarded on.
         logs/all:
           receivers: [{{ include "leansignal-agent.logsReceivers" . }}]
-          processors: [memory_limiter, resourcedetection, resource, batch]
+          processors: [memory_limiter, resourcedetection, resource, transform/cluster_name, batch]
           exporters: [otlphttp/loki_local, forward/log_demand_filter]
         # Only demanded log streams reach the tenant Loki.
         logs/filtered:
@@ -337,7 +412,7 @@ data:
         # Everything: written to the local Tempo in full, and forwarded on.
         traces/all:
           receivers: [otlp]
-          processors: [memory_limiter, resourcedetection, resource, batch]
+          processors: [memory_limiter, resourcedetection, resource, transform/cluster_name, batch]
           exporters: [otlphttp/tempo_local, forward/trace_demand_filter]
         # Only demanded resources' spans reach the tenant Tempo.
         traces/filtered:
@@ -348,6 +423,21 @@ data:
     {{- else }}
           processors: [memory_limiter, transform/component_ids, resourcedetection, resource, batch]
           exporters: [otlp/central]
+    {{- if $edgeLogs }}
+        # Without these the edge's own logs/spans (service.telemetry below) hit
+        # the loopback receiver with no pipeline for them and were rejected
+        # (Unimplemented LogsService), as were OTLP logs/traces from apps.
+        logs/all:
+          receivers: [otlp]
+          processors: [memory_limiter, resourcedetection, resource, batch]
+          exporters: [otlp/central]
+    {{- end }}
+    {{- if $edgeTraces }}
+        traces/all:
+          receivers: [otlp]
+          processors: [memory_limiter, resourcedetection, resource, batch]
+          exporters: [otlp/central]
+    {{- end }}
     {{- end }}
       telemetry:
         # SELF-MONITORING. The collector's OWN telemetry — metrics, logs AND
@@ -355,7 +445,20 @@ data:
         # (127.0.0.1:4317), flowing through the same */all pipelines as everything
         # else: full to the local store ("Available"), forwarded to the tenant only
         # when demanded ("Stored"). service.name is "leansignal-agent". Logs also
-        # keep going to stderr for `kubectl logs`.
+        # keep going to stderr for `kubectl logs`. Logs/traces are exported only
+        # when a pipeline exists to receive them: otherwise the loopback receiver
+        # answers Unimplemented and they would just fail (stderr still has logs).
+        # timeout (ms) on each exporter: at shutdown the loopback receiver is
+        # already gone, and the final flushes would otherwise retry for ~30s -
+        # the whole terminationGracePeriod - before the pod is SIGKILLed.
+    {{- if eq (int .Values.replicaCount) 1 }}
+        # service.instance.id (the instance label, and a Loki stream label) is
+        # the agent's name: the collector's default is a new random id per
+        # start, i.e. new series and a new log stream on every restart. Left
+        # random with several replicas, which must not share one.
+        resource:
+          service.instance.id: "${env:LEANSIGNAL_AGENT_NAME}"
+    {{- end }}
         metrics:
           level: detailed
           readers:
@@ -365,14 +468,19 @@ data:
                   otlp:
                     protocol: grpc
                     endpoint: http://127.0.0.1:4317
+                    timeout: 2000
         logs:
           level: {{ .Values.logLevel }}
+    {{- if or $logs $edgeLogs }}
           processors:
             - batch:
                 exporter:
                   otlp:
                     protocol: grpc
                     endpoint: http://127.0.0.1:4317
+                    timeout: 2000
+    {{- end }}
+    {{- if or $traces $edgeTraces }}
         traces:
           processors:
             - batch:
@@ -380,4 +488,6 @@ data:
                   otlp:
                     protocol: grpc
                     endpoint: http://127.0.0.1:4317
+                    timeout: 2000
+    {{- end }}
 {{- end }}

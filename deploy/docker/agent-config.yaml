@@ -26,6 +26,9 @@ receivers:
     protocols:
       grpc:
         endpoint: 0.0.0.0:4317
+        # gRPC's default 4 MiB cap rejects - permanently, no retry - any larger
+        # batch an edge agent forwards; edges also cap theirs at ~3 MB.
+        max_recv_msg_size_mib: 16
       http:
         endpoint: 0.0.0.0:4318
   # Loki push (promtail/alloy-style shippers), from this host and fleet nodes
@@ -228,6 +231,7 @@ service:
               otlp:
                 protocol: grpc
                 endpoint: http://127.0.0.1:4317
+                timeout: 2000            # ms: the receiver above is gone at shutdown; without this the final flush retries ~30 s
     logs:
       level: info
       processors:
@@ -236,6 +240,7 @@ service:
               otlp:
                 protocol: grpc
                 endpoint: http://127.0.0.1:4317
+                timeout: 2000            # ms: the receiver above is gone at shutdown; without this the final flush retries ~30 s
     traces:
       processors:
         - batch:
@@ -243,3 +248,4 @@ service:
               otlp:
                 protocol: grpc
                 endpoint: http://127.0.0.1:4317
+                timeout: 2000            # ms: the receiver above is gone at shutdown; without this the final flush retries ~30 s

@@ -20,15 +20,19 @@ leansignal:
   tenant: ""
   # Region domain. Leave EMPTY to have the agent resolve the tenant's region from
   # control-center at startup (GET /resolve_tenant). Set it (e.g. eu11.leansignal.io)
-  # to PIN the region and skip that lookup — recommended when you want no
-  # control-center dependency at pod start.
+  # to PIN the region and skip that lookup — recommended: without it an agent
+  # that cannot reach control-center at startup exits and restarts
+  # (CrashLoopBackOff) until it can, and the node collectors only buffer
+  # meanwhile. The region is what follows "<tenant>-api." in your tenant's
+  # API host. k8s-install.sh always sets it.
   domain: ""
   # Advanced (resolve tuning): control-center origin + resolve token. Both have
   # sensible built-in defaults (https://cc.leansignal.io + the public token).
   ccUrl: ""
   resolveAat: ""
-  # Human-friendly name for this agent; becomes the agent_name label on every
-  # metric. Leave empty to default to the Kubernetes node name (spec.nodeName).
+  # Human-friendly name for this agent; becomes the leansignal_agent_name label
+  # on everything it sends. Leave empty to use the cluster name (clusterName
+  # below). The node collectors name themselves "<clusterName>/<node>".
   agentName: ""
   # Deployment mode: "central" (default - full pipeline: local VM, tracker, demand
   # filter, dataplane, control channel) or "edge" (a lightweight OTLP forwarder to
@@ -43,12 +47,26 @@ leansignal:
   endpoint: ""
   # Disable TLS on the control channel (h2c) - only for in-cluster/testing.
   insecure: false
+  # Required in central mode. Edge mode needs no key (it authenticates to
+  # nothing; the central agent does), so leave both empty there.
   agentKey:
     # Provide the key inline (stored in a generated Secret)...
     value: ""
     # ...or reference an existing Secret you manage.
     existingSecret: ""
     existingSecretKey: agent-key
+
+# Name of this Kubernetes cluster, e.g. "prod-eu1". Stamped as the
+# k8s.cluster.name resource attribute (label k8s_cluster_name, also a Loki
+# stream label) on what this cluster's agent and node collectors produce
+# themselves - never on data a central agent receives from other clusters or
+# hosts, which name themselves. It is the instance filter of the Kubernetes
+# integration. Empty: leansignal.agentName (characters other than letters,
+# digits, '.', '_' and '-' become '-'), else the release name - never empty.
+# Set it on every edge release: by default an edge and its central (same
+# release name) would name their clusters alike and merge in that filter.
+# Up to 63 letters, digits, '.', '_' or '-', starting and ending alphanumeric.
+clusterName: ""
 
 # Collector config source. By default the chart renders the config into a
 # ConfigMap from the values above (survives pod redeploys and image upgrades).
@@ -148,9 +166,11 @@ localVM:
   # Leave empty to derive it from writeEndpoint / the bundled subchart.
   queryEndpoint: ""
 
-# Logs pipelines (demand-driven logging; central mode only). The agent writes
-# every log stream to a local Loki (short window) and forwards only the demanded
-# streams to the tenant Loki.
+# Logs pipelines (demand-driven logging). The central agent writes every log
+# stream to a local Loki (short window) and forwards only the demanded streams to
+# the tenant Loki. In edge mode this instead forwards logs (the agent's own and
+# OTLP logs from apps) to the central agent - turn it off on the edge too if the
+# central runs with logs.enabled=false, or every batch is refused there.
 logs:
   enabled: true
   # Advanced: pin the tenant logs-ingest BASE URL (the exporter appends
@@ -194,9 +214,10 @@ localLoki:
   # here. Leave empty to derive it from writeEndpoint / the bundled service.
   queryEndpoint: ""
 
-# Traces pipelines (demand-driven tracing; central mode only). The agent writes
-# every span to a local Tempo (short window) and forwards only the demanded
-# resources' spans to the tenant Tempo.
+# Traces pipelines (demand-driven tracing). The central agent writes every span
+# to a local Tempo (short window) and forwards only the demanded resources'
+# spans to the tenant Tempo. In edge mode this instead forwards spans to the
+# central agent (same caveat as logs.enabled above).
 traces:
   enabled: true
   # Advanced: pin the tenant traces-ingest BASE URL (the exporter appends
@@ -254,8 +275,24 @@ localTempo:
 receivers:
   otlp:
     enabled: true
+    # Largest OTLP/gRPC message the receiver accepts, in MiB (gRPC's default is
+    # 4). Edge agents forwarding batched logs/metrics need the headroom.
+    maxRecvMsgSizeMiB: 16
+  # Cluster-wide state from the API server (nodes, pods, workloads, quotas),
+  # collected once per cluster by this agent.
   k8sCluster:
     enabled: true
+    collectionInterval: 30s
+    # Node allocatable resources to report as k8s_node_allocatable_* (the
+    # receiver's own default is none): utilisation against what pods can use.
+    allocatableTypes: [cpu, memory, ephemeral-storage, pods]
+    # One k8s_node_condition_<snake_case> gauge per entry (1 True, 0 False,
+    # -1 Unknown). NetworkUnavailable is left out: many CNIs never set it, and
+    # an absent condition reports -1 forever.
+    nodeConditions: [Ready, MemoryPressure, DiskPressure, PIDPressure]
+  # LEGACY: kubeletstats on this agent scrapes ONLY the kubelet of the node the
+  # agent pod runs on. Ignored while nodeCollector.enabled (the node collector
+  # scrapes every node's kubelet); kept for installs that turn it off.
   kubeletStats:
     enabled: true
   # Loki push protocol (promtail/alloy-style shippers) for the logs/all pipeline.
@@ -303,8 +340,237 @@ serviceAccount:
   name: ""
 
 rbac:
-  # Create the ClusterRole/Binding needed by the k8s_cluster + kubeletstats receivers.
+  # Create the ClusterRole/Binding needed by the k8s_cluster receiver (plus the
+  # legacy kubeletstats one, when it runs here), named
+  # <namespace>-<release>-leansignal-agent. An edge release with both
+  # receivers off (an edge in its central's cluster) can set this false.
   create: true
+
+# Per-node collector: a DaemonSet running the same image as a forwarder on every
+# Linux node. It scrapes the node's kubelet (kubeletstats: node, pod and
+# container CPU/memory/network/filesystem), reads the host's /proc
+# (hostmetrics) and tails container logs (/var/log/pods), adds workload names
+# (k8sattributes) and forwards everything over OTLP to this release's agent
+# Service. It opens NO control channel, needs NO agent key or tenant and does
+# not count as an agent. Run it from ONE release per cluster.
+#
+# Helm upgrades from 0.9.x: use --reset-then-reuse-values (Helm >= 3.14) or
+# -f values.yaml. Plain --reuse-values keeps the old chart's defaults, which
+# have no nodeCollector block: the node collector then stays off and this agent
+# keeps the legacy single-node kubeletstats.
+nodeCollector:
+  enabled: true
+
+  # What the collector may touch on the node:
+  #   full        - kubeletstats + host metrics (the host's /proc, read-only)
+  #                 + pod logs (/var/log/pods read-only, read offsets kept in a
+  #                 hostPath directory). The read-only mounts are recursive
+  #                 (recursiveReadOnly: IfPossible) on Kubernetes >= 1.31 where
+  #                 the runtime supports it (containerd >= 2.0, CRI-O >= 1.30,
+  #                 kernel >= 5.12); elsewhere filesystems mounted below them
+  #                 stay writable. hostPath volumes need the namespace to allow
+  #                 Pod Security level "privileged". The pod runs as uid 0 to
+  #                 read the root-owned 0640 log files, with every capability
+  #                 dropped, no privilege escalation and a read-only root
+  #                 filesystem: it has the rights of the owner of root-owned
+  #                 files, which on a writable mount include writing them.
+  #   kubeletOnly - kubeletstats only: no hostPath at all, uid 65532, admitted
+  #                 by the "restricted" Pod Security level.
+  #   auto        - full, unless the release namespace's
+  #                 pod-security.kubernetes.io/enforce label is baseline or
+  #                 restricted: then kubeletOnly (the install notes say so).
+  #                 The label is read with Helm `lookup`, which needs a live
+  #                 cluster: helm template, --dry-run (client), Argo CD and
+  #                 other GitOps renders cannot read it and get full - set the
+  #                 mode explicitly there (--dry-run=server does read it). It
+  #                 also needs `get` on namespaces: without it the install
+  #                 fails (Forbidden) - an explicit mode skips the lookup. An
+  #                 installer with namespace rights only cannot create the
+  #                 ClusterRoles in any mode: rbac.create=false and
+  #                 nodeCollector.rbac.create=false, and a cluster admin grants
+  #                 the ServiceAccounts. A Pod Security default set
+  #                 cluster-wide (RKE2 CIS profile, k3s hardened) is not
+  #                 visible to the chart either.
+  mode: auto
+
+  kubeletStats:
+    enabled: true
+    collectionInterval: 30s
+    # Empty: "https://${env:K8S_NODE_IP}:10250" (status.hostIP - node names do
+    # not resolve from pods everywhere). IPv6 single-stack clusters:
+    #   "https://[${env:K8S_NODE_IP}]:10250"
+    endpoint: ""
+    # Kubelet serving certificates are self-signed on kubeadm, kind and
+    # minikube, and signed by a separate CA on OpenShift, so verification is
+    # off by default. Set false where the cluster CA signs them (GKE, AKS,
+    # k3s/RKE2, most EKS) - the ServiceAccount CA is then used - or give a CA
+    # bundle path (mounted with extraVolumes/extraVolumeMounts) in caFile.
+    insecureSkipVerify: true
+    caFile: ""
+    # PersistentVolumeClaim fill metrics (k8s_volume_*). This calls the
+    # kubelet's /pods endpoint too: RBAC nodes/pods on Kubernetes >= 1.33,
+    # nodes/proxy before (rbac.kubeletProxy). If that call is denied the WHOLE
+    # kubelet scrape fails, so it is off unless you need PVC metrics.
+    volumes:
+      enabled: false
+
+  # Host CPU, load, memory, paging, disk I/O and process counts, read from the
+  # host's /proc (mode full only). Neither the host's /sys nor its root
+  # filesystem is mounted, so there is no filesystem scraper: node filesystem
+  # usage comes from kubeletstats (k8s_node_filesystem_*). No network scraper
+  # either - without hostNetwork it would see the pod's own interfaces; node
+  # network traffic comes from kubeletstats (k8s_node_network_*).
+  hostMetrics:
+    enabled: true
+    collectionInterval: 30s
+
+  # Container logs from /var/log/pods (mode full only, and only while the
+  # top-level logs.enabled is on). If you already ship pod logs to this agent
+  # (promtail/alloy on the Loki push port, your own filelog collector), turn
+  # that off or set this to false - otherwise every line arrives twice.
+  logs:
+    enabled: true
+    # Namespaces whose pod logs are skipped. This chart's own collector
+    # containers are always skipped: their logs arrive as self-telemetry.
+    excludeNamespaces: [kube-system]
+    # Cap, in bytes, on recombining a line the runtime split into 16 KiB
+    # partial lines: once exceeded, what is merged so far is sent as one
+    # entry (it can overshoot by one partial) and the rest continues as
+    # further entries. Nothing is dropped: a 150 KB line arrives as two.
+    # At most 245760 (240 KiB), so an entry stays under Loki's 256 KiB limit.
+    # A line the runtime did not split (containerd with
+    # max_container_log_line_size -1) is cut at 256 KiB; the rest is dropped.
+    maxLogSize: 102400
+    checkpoints:
+      # Keep read offsets on the node (<hostPath>/<namespace>_<release>), so a
+      # restart or upgrade neither skips nor re-reads lines. Needs a writable
+      # hostPath; off, a restarted collector starts at the end of each file.
+      enabled: true
+      hostPath: /var/lib/leansignal-agent
+    # Nodes running cri-dockerd keep the files /var/log/pods links to under
+    # /var/lib/docker/containers: set true there to mount it as well. Their
+    # Docker JSON lines are then merged from Docker's 16 KiB pieces (up to
+    # maxLogSize, like CRI partial lines) and lose the trailing newline, so
+    # they arrive as on containerd. Nodes with containerd or CRI-O are not
+    # affected by this setting.
+    dockerContainers: false
+
+  k8sAttributes:
+    # Adds k8s.{deployment,statefulset,daemonset,job,cronjob}.name to pod and
+    # container metrics and logs, and gives pod logs a service.name (the
+    # workload's name, else the container's). Needs get/list/watch on pods
+    # and namespaces (see rbac). Without that access, or without a route to
+    # the API server, the collector still runs and sends everything, only
+    # without these names (and logs "pods is forbidden" or connection errors).
+    enabled: true
+
+  serviceAccount:
+    create: true
+    name: ""
+  rbac:
+    # The node collector's own ClusterRole/Binding. false: grant its
+    # ServiceAccount yourself - get on nodes/stats (kubeletStats), get/list/
+    # watch on pods and namespaces (k8sAttributes), and nodes/pods or
+    # nodes/proxy for kubeletStats.volumes.
+    create: true
+    # Grant nodes/proxy - only for kubeletStats.volumes on Kubernetes < 1.33.
+    # nodes/proxy also allows exec into any container on the node, and GKE
+    # Autopilot forbids it.
+    kubeletProxy: false
+
+  # SELinux type for the pod when it mounts hostPath volumes (mode full with
+  # hostMetrics or logs on). spc_t lets it read pod logs on SELinux-enforcing
+  # nodes (OpenShift/RHCOS, RKE2 with selinux: true, the RHEL family). Defaults
+  # to spc_t when openshift.enabled. Leave empty on Bottlerocket.
+  seLinuxType: ""
+
+  # {} = automatic, by mode (see `mode` above). Any non-empty map replaces the
+  # automatic pod security context verbatim.
+  podSecurityContext: {}
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      # memory_limiter works in % of this limit, so always set one.
+      memory: 512Mi
+  # Go soft heap target (GOMEMLIMIT); keep it at ~75-80% of limits.memory.
+  gomemlimit: "400MiB"
+
+  exporter:
+    # Buffer per node, in bytes, while the agent is unreachable. On disk under
+    # logs.checkpoints.hostPath when checkpoints are on (mode full, the
+    # default), so it survives a node collector restart; in memory otherwise.
+    queueSizeBytes: 32000000
+
+  # Advanced: a ConfigMap you manage (with a config.yaml key) replaces the
+  # chart-rendered node collector config.
+  existingConfigMap: ""
+
+  priorityClassName: ""
+  # The image is Linux-only.
+  nodeSelector:
+    kubernetes.io/os: linux
+  # Every node, including control-plane and dedicated system pools.
+  tolerations:
+    - operator: Exists
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              # EKS Fargate and AKS virtual nodes cannot run DaemonSets.
+              - key: eks.amazonaws.com/compute-type
+                operator: NotIn
+                values: [fargate]
+              - key: type
+                operator: NotIn
+                values: [virtual-kubelet]
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  podAnnotations: {}
+  podLabels: {}
+  extraEnv: []
+  # e.g. a CA bundle ConfigMap for kubeletStats.caFile
+  extraVolumes: []
+  extraVolumeMounts: []
+
+# OpenShift. Creates a SecurityContextConstraints for the node collector in
+# mode full (hostPath, any uid, SELinux spc_t; not privileged, no host
+# namespaces, no capabilities), drops the fixed uids/gids from the agent, Loki,
+# Tempo and kubelet-only node collector pods so the default restricted-v2 SCC
+# assigns them, and sets k8s_cluster's distribution to openshift. The bundled
+# VictoriaMetrics adapts on its own on a live install (rendering offline, set
+# global.compatibility.openshift.adaptSecurityContext=force).
+openshift:
+  enabled: false
+
+# Optional ingress NetworkPolicy for the agent pod: OTLP 4317/4318 (and Loki
+# push 3500/3600 in central mode). This release's node collectors are always
+# allowed.
+networkPolicy:
+  enabled: false
+  # NetworkPolicyPeer list allowed to send OTLP. Empty = every pod in every
+  # namespace - pods only: a namespaceSelector does not match node IPs,
+  # hostNetwork pods, or what arrives through a load balancer or NodePort
+  # (edge agents in other clusters, agents on hosts). Add those to
+  # otlpFromCIDRs.
+  otlpFrom: []
+  # Extra source ranges (ipBlock peers), e.g. [10.20.0.0/16] for edge
+  # clusters or hosts on a peered network. Through a load balancer or
+  # NodePort the source the policy sees can be a node or load balancer IP
+  # rather than the client's (externalTrafficPolicy Cluster SNATs to a node
+  # IP; Local keeps the client's): allow that range.
+  otlpFromCIDRs: []
 
 service:
   # ClusterIP service exposing the OTLP receivers for in-cluster apps.
